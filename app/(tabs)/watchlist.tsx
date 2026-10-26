@@ -20,7 +20,7 @@ import {
   SymbolQuote,
 } from "@/src/features/trade/trade-data";
 import {
-  addSymbolToWatchlist,
+  addMultipleSymbolsToWatchlist,
   getSavedWatchlistItems,
   replaceSavedWatchlistItems,
   removeSymbolFromWatchlist,
@@ -38,8 +38,12 @@ import { useFocusEffect } from "expo-router";
 
 import React from "react";
 import {
+  Animated,
   AppState,
+  FlatList,
+  ListRenderItemInfo,
   Modal,
+  PanResponder,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -51,9 +55,6 @@ import {
 } from "react-native";
 import { useColorScheme } from "nativewind";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import DraggableFlatList, {
-  RenderItemParams,
-} from "react-native-draggable-flatlist";
 
 const WATCHLIST_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -264,6 +265,79 @@ function WatchlistCardSkeleton() {
   );
 }
 
+const TOP_MARKET_CAP_DEFAULT_SYMBOLS: readonly PsxSymbol[] = [
+  {
+    symbol: "OGDC",
+    name: "Oil & Gas Development Company Limited",
+    sectorName: "OIL & GAS EXPLORATION COMPANIES",
+    isETF: false,
+    isDebt: false,
+  },
+  {
+    symbol: "MARI",
+    name: "Mari Energies Limited",
+    sectorName: "OIL & GAS EXPLORATION COMPANIES",
+    isETF: false,
+    isDebt: false,
+  },
+  {
+    symbol: "MEBL",
+    name: "Meezan Bank Limited",
+    sectorName: "COMMERCIAL BANKS",
+    isETF: false,
+    isDebt: false,
+  },
+  {
+    symbol: "UBL",
+    name: "United Bank Limited",
+    sectorName: "COMMERCIAL BANKS",
+    isETF: false,
+    isDebt: false,
+  },
+  {
+    symbol: "FFC",
+    name: "Fauji Fertilizer Company Limited",
+    sectorName: "FERTILIZER",
+    isETF: false,
+    isDebt: false,
+  },
+  {
+    symbol: "MCB",
+    name: "MCB Bank Limited",
+    sectorName: "COMMERCIAL BANKS",
+    isETF: false,
+    isDebt: false,
+  },
+  {
+    symbol: "PPL",
+    name: "Pakistan Petroleum Limited",
+    sectorName: "OIL & GAS EXPLORATION COMPANIES",
+    isETF: false,
+    isDebt: false,
+  },
+  {
+    symbol: "LUCK",
+    name: "Lucky Cement Limited",
+    sectorName: "CEMENT",
+    isETF: false,
+    isDebt: false,
+  },
+  {
+    symbol: "HUBC",
+    name: "The Hub Power Company Limited",
+    sectorName: "POWER GENERATION & DISTRIBUTION",
+    isETF: false,
+    isDebt: false,
+  },
+  {
+    symbol: "SYS",
+    name: "Systems Limited",
+    sectorName: "TECHNOLOGY & COMMUNICATION",
+    isETF: false,
+    isDebt: false,
+  },
+];
+
 export default function WatchlistTabScreen() {
   const router = useGuardedRouter();
   const { isShariahCompliantSymbol } = useShariahSymbols();
@@ -278,10 +352,24 @@ export default function WatchlistTabScreen() {
   const addSheetSnapPoints = React.useMemo(() => ["72%", "92%"], []);
 
   const [searchQuery, setSearchQuery] = React.useState("");
+  const [selectedSymbolsToAdd, setSelectedSymbolsToAdd] = React.useState<string[]>([]);
   const [watchlistSearchQuery, setWatchlistSearchQuery] = React.useState("");
   const [allSymbols, setAllSymbols] = React.useState<PsxSymbol[]>([]);
   const [watchlistItems, setWatchlistItems] = React.useState<WatchlistItem[]>([]);
   const [rows, setRows] = React.useState<WatchlistRow[]>([]);
+  const [activeDragSymbol, setActiveDragSymbol] = React.useState<string | null>(null);
+  const dragTranslateY = React.useRef(new Animated.Value(0)).current;
+  const rowsRef = React.useRef<WatchlistRow[]>([]);
+  rowsRef.current = rows;
+  const dragSessionRef = React.useRef<{
+    symbol: string | null;
+    currentIndex: number;
+    swappedOffsetY: number;
+  }>({
+    symbol: null,
+    currentIndex: -1,
+    swappedOffsetY: 0,
+  });
   const [deleteCandidateSymbol, setDeleteCandidateSymbol] = React.useState<string | null>(
     null
   );
@@ -302,7 +390,15 @@ export default function WatchlistTabScreen() {
   const filteredSymbols = React.useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLowerCase();
     if (normalizedQuery.length < 1) {
-      return [];
+      if (allSymbols.length === 0) {
+        return [...TOP_MARKET_CAP_DEFAULT_SYMBOLS];
+      }
+      const byCode = new Map(
+        allSymbols.map((item) => [item.symbol.toUpperCase(), item])
+      );
+      return TOP_MARKET_CAP_DEFAULT_SYMBOLS.map(
+        (defaultItem) => byCode.get(defaultItem.symbol) ?? defaultItem
+      );
     }
 
     return allSymbols
@@ -350,10 +446,14 @@ export default function WatchlistTabScreen() {
   }, []);
 
   const openAddSheet = React.useCallback(() => {
+    setSelectedSymbolsToAdd([]);
+    setSearchQuery("");
     addSheetRef.current?.present();
   }, []);
 
   const closeAddSheet = React.useCallback(() => {
+    setSelectedSymbolsToAdd([]);
+    setSearchQuery("");
     addSheetRef.current?.dismiss();
   }, []);
 
@@ -584,69 +684,83 @@ export default function WatchlistTabScreen() {
     }
   }, [hydrateWatchlist]);
 
-  const handleAddSymbol = React.useCallback(
-    async (symbol: string) => {
-      const normalizedSymbol = symbol.trim().toUpperCase();
-      if (normalizedSymbol.length === 0) {
+  const toggleSymbolSelection = React.useCallback((symbol: string) => {
+    const normalizedSymbol = symbol.trim().toUpperCase();
+    if (normalizedSymbol.length === 0) {
+      return;
+    }
+
+    setSelectedSymbolsToAdd((currentSelected) => {
+      if (currentSelected.includes(normalizedSymbol)) {
+        return currentSelected.filter((item) => item !== normalizedSymbol);
+      }
+      return [...currentSelected, normalizedSymbol];
+    });
+  }, []);
+
+  const handleAddSelectedSymbols = React.useCallback(async () => {
+    if (selectedSymbolsToAdd.length === 0) {
+      return;
+    }
+
+    try {
+      const addedSymbols = await addMultipleSymbolsToWatchlist(
+        selectedSymbolsToAdd
+      );
+      if (addedSymbols.length === 0) {
+        showNotice(
+          "Already Added",
+          "Selected stocks are already in your watchlist.",
+          "info"
+        );
         return;
       }
 
-      try {
-        const added = await addSymbolToWatchlist(normalizedSymbol);
-        if (!added) {
-          showNotice(
-            "Already Added",
-            `${normalizedSymbol} is already in your watchlist.`,
-            "info"
-          );
-          return;
-        }
+      const nowIso = new Date().toISOString();
+      const allKnownSymbols = [...allSymbols, ...TOP_MARKET_CAP_DEFAULT_SYMBOLS];
+      closeAddSheet();
 
-        setSearchQuery("");
-        closeAddSheet();
-        setWatchlistItems((currentItems) => {
-          if (currentItems.some((item) => item.symbol === normalizedSymbol)) {
-            return currentItems;
-          }
+      setWatchlistItems((currentItems) => {
+        const existingSet = new Set(currentItems.map((item) => item.symbol));
+        const newItems: WatchlistItem[] = addedSymbols
+          .filter((sym) => !existingSet.has(sym))
+          .map((sym) => ({
+            symbol: sym,
+            addedAt: nowIso,
+          }));
+        return [...newItems, ...currentItems];
+      });
 
-          return [
-            {
-              symbol: normalizedSymbol,
-              addedAt: new Date().toISOString(),
-            },
-            ...currentItems,
-          ];
-        });
-        setRows((currentRows) => {
-          if (currentRows.some((row) => row.symbol === normalizedSymbol)) {
-            return currentRows;
-          }
-
-          const symbolMeta = allSymbols.find(
-            (symbolItem) => symbolItem.symbol === normalizedSymbol
-          );
-          return [
-            {
-              symbol: normalizedSymbol,
-              name: symbolMeta?.name ?? normalizedSymbol,
+      setRows((currentRows) => {
+        const existingSet = new Set(currentRows.map((row) => row.symbol));
+        const newRows: WatchlistRow[] = addedSymbols
+          .filter((sym) => !existingSet.has(sym))
+          .map((sym) => {
+            const symbolMeta = allKnownSymbols.find(
+              (symbolItem) => symbolItem.symbol === sym
+            );
+            return {
+              symbol: sym,
+              name: symbolMeta?.name ?? sym,
               sectorName: symbolMeta?.sectorName ?? "UNKNOWN",
-              quote: getSymbolQuoteFallback(normalizedSymbol),
-            },
-            ...currentRows,
-          ];
-        });
-        showNotice(
-          "Added to Watchlist",
-          `${normalizedSymbol} has been added successfully.`,
-          "success"
-        );
-        void hydrateWatchlist(false, true);
-      } catch {
-        showNotice("Add Failed", "Could not add symbol to watchlist.", "error");
-      }
-    },
-    [allSymbols, closeAddSheet, hydrateWatchlist, showNotice]
-  );
+              quote: getSymbolQuoteFallback(sym),
+            };
+          });
+        return [...newRows, ...currentRows];
+      });
+
+      showNotice(
+        "Added to Watchlist",
+        addedSymbols.length === 1
+          ? `${addedSymbols[0]} has been added successfully.`
+          : `${addedSymbols.length} stocks (${addedSymbols.join(", ")}) have been added successfully.`,
+        "success"
+      );
+      void hydrateWatchlist(false, true);
+    } catch {
+      showNotice("Add Failed", "Could not add selected stocks to watchlist.", "error");
+    }
+  }, [allSymbols, closeAddSheet, hydrateWatchlist, selectedSymbolsToAdd, showNotice]);
 
   const handleRemoveSymbol = React.useCallback(
     async (symbol: string) => {
@@ -678,109 +792,257 @@ export default function WatchlistTabScreen() {
     [deleteCandidateSymbol, rows]
   );
 
+  const measuredRowHeightRef = React.useRef(184);
+
+  const startRowDrag = React.useCallback(
+    (symbol: string) => {
+      if (!canReorderRows) {
+        return;
+      }
+      const startIndex = rowsRef.current.findIndex((row) => row.symbol === symbol);
+      if (startIndex < 0) {
+        return;
+      }
+      dragSessionRef.current = {
+        symbol,
+        currentIndex: startIndex,
+        swappedOffsetY: 0,
+      };
+      dragTranslateY.setValue(0);
+      setActiveDragSymbol(symbol);
+    },
+    [canReorderRows, dragTranslateY]
+  );
+
+  const moveRowDrag = React.useCallback(
+    (dy: number) => {
+      const session = dragSessionRef.current;
+      if (!session.symbol || session.currentIndex < 0) {
+        return;
+      }
+
+      const ROW_STRIDE = Math.max(140, measuredRowHeightRef.current + 12);
+      let relativeDy = dy - session.swappedOffsetY;
+      const currentList = rowsRef.current;
+
+      if (
+        relativeDy > ROW_STRIDE * 0.55 &&
+        session.currentIndex < currentList.length - 1
+      ) {
+        const nextIndex = session.currentIndex + 1;
+        const nextRows = [...currentList];
+        const [moved] = nextRows.splice(session.currentIndex, 1);
+        if (moved) {
+          nextRows.splice(nextIndex, 0, moved);
+          rowsRef.current = nextRows;
+          setRows(nextRows);
+          session.currentIndex = nextIndex;
+          session.swappedOffsetY += ROW_STRIDE;
+          relativeDy = dy - session.swappedOffsetY;
+        }
+      } else if (relativeDy < -ROW_STRIDE * 0.55 && session.currentIndex > 0) {
+        const prevIndex = session.currentIndex - 1;
+        const nextRows = [...currentList];
+        const [moved] = nextRows.splice(session.currentIndex, 1);
+        if (moved) {
+          nextRows.splice(prevIndex, 0, moved);
+          rowsRef.current = nextRows;
+          setRows(nextRows);
+          session.currentIndex = prevIndex;
+          session.swappedOffsetY -= ROW_STRIDE;
+          relativeDy = dy - session.swappedOffsetY;
+        }
+      }
+
+      dragTranslateY.setValue(relativeDy);
+    },
+    [dragTranslateY]
+  );
+
+  const endRowDrag = React.useCallback(() => {
+    const session = dragSessionRef.current;
+    if (!session.symbol) {
+      return;
+    }
+    dragSessionRef.current = {
+      symbol: null,
+      currentIndex: -1,
+      swappedOffsetY: 0,
+    };
+    dragTranslateY.stopAnimation();
+    dragTranslateY.setValue(0);
+    setActiveDragSymbol(null);
+    void persistReorderedRows(rowsRef.current);
+  }, [dragTranslateY, persistReorderedRows]);
+
+  const createRowDragPanResponder = React.useCallback(
+    (symbol: string) =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => canReorderRows,
+        onStartShouldSetPanResponderCapture: () => canReorderRows,
+        onMoveShouldSetPanResponder: () => canReorderRows,
+        onMoveShouldSetPanResponderCapture: () => canReorderRows,
+        onPanResponderTerminationRequest: () => false,
+        onPanResponderGrant: () => {
+          startRowDrag(symbol);
+        },
+        onPanResponderMove: (_evt, gestureState) => {
+          moveRowDrag(gestureState.dy);
+        },
+        onPanResponderRelease: () => {
+          endRowDrag();
+        },
+        onPanResponderTerminate: () => {
+          endRowDrag();
+        },
+      }),
+    [canReorderRows, endRowDrag, moveRowDrag, startRowDrag]
+  );
+
   const renderWatchlistRow = React.useCallback(
-    ({ item, drag, isActive }: RenderItemParams<WatchlistRow>) => (
-      <TouchableOpacity
-        activeOpacity={0.95}
-        onPress={() => {
-          router.push({
-            pathname: "/stock-detail",
-            params: {
-              symbol: item.symbol,
-              origin: "watchlist",
-            },
-          });
-        }}
-        onLongPress={() => {
-          setDeleteCandidateSymbol(item.symbol);
-        }}
-        delayLongPress={260}
-        className={[
-          "rounded-2xl bg-brand-white/95 px-3 py-3 shadow-md shadow-app-highlight/30 dark:shadow-none dark:border dark:border-app-highlightDark/25 dark:bg-brand-white/10",
-          isActive ? "opacity-90" : "",
-        ]
-          .filter(Boolean)
-          .join(" ")}
-      >
-        <View className="flex-row items-start justify-between gap-2">
-          <View className="flex-1 pr-2">
-            <View className="flex-row items-center gap-2">
-              <Text className="text-xl font-extrabold text-app-text dark:text-app-textDark">
-                {item.symbol}
-              </Text>
-              {isShariahCompliantSymbol(item.symbol) ? <ShariahChip compact /> : null}
+    ({ item }: ListRenderItemInfo<WatchlistRow>) => {
+      const isActive = activeDragSymbol === item.symbol;
+      const dragHandlePanResponder = createRowDragPanResponder(item.symbol);
+
+      return (
+        <Animated.View
+          onLayout={(event) => {
+            const h = event.nativeEvent.layout.height;
+            if (Number.isFinite(h) && h > 80) {
+              measuredRowHeightRef.current = h;
+            }
+          }}
+          style={{
+            zIndex: isActive ? 50 : 0,
+            elevation: isActive ? 8 : 0,
+            transform: [
+              { translateY: isActive ? dragTranslateY : 0 },
+              { scale: isActive ? 1.015 : 1 },
+            ],
+          }}
+        >
+          <TouchableOpacity
+            activeOpacity={0.95}
+            disabled={activeDragSymbol !== null}
+            onPress={() => {
+              router.push({
+                pathname: "/stock-detail",
+                params: {
+                  symbol: item.symbol,
+                  origin: "watchlist",
+                },
+              });
+            }}
+            onLongPress={() => {
+              setDeleteCandidateSymbol(item.symbol);
+            }}
+            delayLongPress={260}
+            className={[
+              "rounded-2xl bg-brand-white/95 px-3 py-3 shadow-md shadow-app-highlight/30 dark:shadow-none dark:border dark:border-app-highlightDark/25 dark:bg-brand-white/10",
+              isActive
+                ? "border-2 border-app-highlight dark:border-app-highlightDark"
+                : "",
+            ]
+              .filter(Boolean)
+              .join(" ")}
+          >
+            <View className="flex-row items-start justify-between gap-2">
+              <View className="flex-1 pr-2">
+                <View className="flex-row items-center gap-2">
+                  <Text className="text-xl font-extrabold text-app-text dark:text-app-textDark">
+                    {item.symbol}
+                  </Text>
+                  {isShariahCompliantSymbol(item.symbol) ? (
+                    <ShariahChip compact />
+                  ) : null}
+                </View>
+                <Text
+                  className="mt-1 text-xs font-semibold text-app-text dark:text-app-textDark"
+                  numberOfLines={2}
+                >
+                  {item.name}
+                </Text>
+                <Text
+                  className="mt-1 text-[10px] font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark"
+                  numberOfLines={1}
+                >
+                  {item.sectorName}
+                </Text>
+              </View>
+
+              <View className="items-end">
+                {canReorderRows ? (
+                  <View
+                    {...dragHandlePanResponder.panHandlers}
+                    hitSlop={{ top: 12, right: 12, bottom: 12, left: 12 }}
+                    className="rounded-lg bg-app-highlight/10 px-2.5 py-1.5 dark:bg-brand-white/12"
+                  >
+                    <MaterialCommunityIcons
+                      name="drag-vertical"
+                      size={18}
+                      color={
+                        isDarkMode
+                          ? APP_COLORS.brand.white
+                          : APP_COLORS.brand.purple
+                      }
+                    />
+                  </View>
+                ) : null}
+
+                <Text className="mt-2 text-2xl font-extrabold text-app-text dark:text-app-textDark">
+                  {formatPrice(item.quote.lastPrice)}
+                </Text>
+                <Text
+                  className={[
+                    "mt-1 text-sm font-extrabold",
+                    getChangeTextClassName(item.quote.change),
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                >
+                  {formatSignedPriceChange(item.quote.change)} (
+                  {formatSignedPercentage(item.quote.changePct)})
+                </Text>
+              </View>
             </View>
-            <Text
-              className="mt-1 text-xs font-semibold text-app-text dark:text-app-textDark"
-              numberOfLines={2}
-            >
-              {item.name}
-            </Text>
-            <Text
-              className="mt-1 text-[10px] font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark"
-              numberOfLines={1}
-            >
-              {item.sectorName}
-            </Text>
-          </View>
 
-          <View className="items-end">
-            {canReorderRows ? (
-              <TouchableOpacity
-                activeOpacity={0.9}
-                onPressIn={(event) => {
-                  event.stopPropagation();
-                  drag();
-                }}
-                hitSlop={{ top: 10, right: 10, bottom: 10, left: 10 }}
-                className="rounded-lg bg-app-highlight/10 px-2 py-1 dark:bg-brand-white/12"
-              >
-                <MaterialCommunityIcons
-                  name="drag-vertical"
-                  size={16}
-                  color={isDarkMode ? APP_COLORS.brand.white : APP_COLORS.brand.purple}
+            <View className="mt-3 flex-row flex-wrap gap-y-2">
+              <View className="w-1/2 pr-2">
+                <Metric label="High" value={formatPrice(item.quote.highPrice)} />
+              </View>
+              <View className="w-1/2 pl-2">
+                <Metric label="Low" value={formatPrice(item.quote.lowPrice)} />
+              </View>
+              <View className="w-1/2 pr-2">
+                <Metric
+                  label="Volume"
+                  value={formatCompactVolume(item.quote.lastVolume)}
                 />
-              </TouchableOpacity>
-            ) : null}
+              </View>
+              <View className="w-1/2 pl-2">
+                <Metric
+                  label="LDCP"
+                  value={formatPrice(item.quote.previousClose)}
+                />
+              </View>
+            </View>
 
-            <Text className="mt-2 text-2xl font-extrabold text-app-text dark:text-app-textDark">
-              {formatPrice(item.quote.lastPrice)}
+            <Text className="mt-2 text-[11px] font-semibold text-app-text dark:text-app-textDark">
+              Updated: {formatQuoteAsOf(item.quote)}
             </Text>
-            <Text
-              className={[
-                "mt-1 text-sm font-extrabold",
-                getChangeTextClassName(item.quote.change),
-              ]
-                .filter(Boolean)
-                .join(" ")}
-            >
-              {formatSignedPriceChange(item.quote.change)} (
-              {formatSignedPercentage(item.quote.changePct)})
-            </Text>
-          </View>
-        </View>
-
-        <View className="mt-3 flex-row flex-wrap gap-y-2">
-          <View className="w-1/2 pr-2">
-            <Metric label="High" value={formatPrice(item.quote.highPrice)} />
-          </View>
-          <View className="w-1/2 pl-2">
-            <Metric label="Low" value={formatPrice(item.quote.lowPrice)} />
-          </View>
-          <View className="w-1/2 pr-2">
-            <Metric label="Volume" value={formatCompactVolume(item.quote.lastVolume)} />
-          </View>
-          <View className="w-1/2 pl-2">
-            <Metric label="LDCP" value={formatPrice(item.quote.previousClose)} />
-          </View>
-        </View>
-
-        <Text className="mt-2 text-[11px] font-semibold text-app-text dark:text-app-textDark">
-          Updated: {formatQuoteAsOf(item.quote)}
-        </Text>
-      </TouchableOpacity>
-    ),
-    [canReorderRows, isDarkMode, isShariahCompliantSymbol, router]
+          </TouchableOpacity>
+        </Animated.View>
+      );
+    },
+    [
+      activeDragSymbol,
+      canReorderRows,
+      createRowDragPanResponder,
+      dragTranslateY,
+      isDarkMode,
+      isShariahCompliantSymbol,
+      router,
+    ]
   );
 
   return (
@@ -844,9 +1106,9 @@ export default function WatchlistTabScreen() {
           <WatchlistCardSkeleton />
         </View>
       ) : (
-        <DraggableFlatList
+        <FlatList
           className="flex-1"
-          containerStyle={{ flex: 1 }}
+          scrollEnabled={activeDragSymbol === null}
           contentContainerStyle={{
             paddingHorizontal: 20,
             paddingTop: 14,
@@ -896,13 +1158,6 @@ export default function WatchlistTabScreen() {
           }
           data={displayedRows}
           keyExtractor={(item) => item.symbol}
-          onDragEnd={({ data }) => {
-            if (!canReorderRows) {
-              return;
-            }
-            void persistReorderedRows(data);
-          }}
-          activationDistance={6}
           renderItem={renderWatchlistRow}
           ListEmptyComponent={
             <View className="rounded-2xl bg-brand-white/95 p-4 shadow-md shadow-app-highlight/30 dark:shadow-none dark:border dark:border-app-highlightDark/25 dark:bg-brand-white/10">
@@ -957,6 +1212,7 @@ export default function WatchlistTabScreen() {
       >
         <BottomSheetView
           style={{
+            flex: 1,
             paddingHorizontal: 16,
             paddingBottom: insets.bottom + 16,
             paddingTop: 8,
@@ -974,21 +1230,61 @@ export default function WatchlistTabScreen() {
             className="mt-3 rounded-xl border border-app-highlight/12 bg-app-highlight/5 px-3 py-2 text-sm font-semibold text-app-text dark:border-app-highlightDark/12 dark:bg-brand-white/5 dark:text-app-textDark"
           />
 
-          {searchQuery.trim().length === 0 ? (
-            <Text className="mt-3 text-xs font-semibold text-app-text dark:text-app-textDark">
-              Type at least 1 letter to search PSX symbols.
+          {selectedSymbolsToAdd.length > 0 ? (
+            <View className="mt-2.5 flex-row flex-wrap gap-1.5">
+              {selectedSymbolsToAdd.map((selSymbol) => (
+                <TouchableOpacity
+                  key={selSymbol}
+                  activeOpacity={0.85}
+                  onPress={() => toggleSymbolSelection(selSymbol)}
+                  className="flex-row items-center gap-1 rounded-lg bg-app-highlight px-2.5 py-1 dark:bg-app-highlightDark"
+                >
+                  <Text className="text-xs font-bold text-brand-white dark:text-brand-purple">
+                    {selSymbol}
+                  </Text>
+                  <MaterialCommunityIcons
+                    name="close-circle"
+                    size={14}
+                    color={
+                      isDarkMode
+                        ? APP_COLORS.brand.purple
+                        : APP_COLORS.brand.white
+                    }
+                  />
+                </TouchableOpacity>
+              ))}
+            </View>
+          ) : null}
+
+          <View className="mt-3 flex-row items-center justify-between">
+            <Text className="text-[11px] font-bold uppercase tracking-wide text-app-highlight dark:text-app-highlightDark">
+              {searchQuery.trim().length === 0
+                ? "Top 10 Stocks by Market Cap"
+                : "Search Results"}
             </Text>
-          ) : filteredSymbols.length === 0 ? (
-            <Text className="mt-3 text-xs font-semibold text-app-text dark:text-app-textDark">
-              No symbol found.
+            <Text className="text-[11px] font-semibold text-app-text/70 dark:text-app-textDark/70">
+              Tap multiple to select
             </Text>
+          </View>
+
+          {filteredSymbols.length === 0 ? (
+            <View className="flex-1 justify-center">
+              <Text className="mt-3 text-xs font-semibold text-app-text dark:text-app-textDark">
+                No symbol found.
+              </Text>
+            </View>
           ) : (
-            <ScrollView className="mt-3 max-h-[360px]" showsVerticalScrollIndicator={false}>
-              <View className="gap-2">
+            <ScrollView
+              className="mt-2 flex-1"
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
+              <View className="gap-2 pb-2">
                 {filteredSymbols.map((symbol) => {
                   const alreadyAdded = watchlistItems.some(
                     (item) => item.symbol === symbol.symbol
                   );
+                  const isSelected = selectedSymbolsToAdd.includes(symbol.symbol);
 
                   return (
                     <TouchableOpacity
@@ -996,13 +1292,15 @@ export default function WatchlistTabScreen() {
                       activeOpacity={0.88}
                       disabled={alreadyAdded}
                       onPress={() => {
-                        void handleAddSymbol(symbol.symbol);
+                        toggleSymbolSelection(symbol.symbol);
                       }}
                       className={[
-                        "rounded-xl border px-3 py-2",
+                        "rounded-xl border px-3 py-2.5",
                         alreadyAdded
                           ? "border-app-highlight/10 bg-app-highlight/8 dark:border-app-highlightDark/12 dark:bg-brand-white/8"
-                          : "border-app-highlight/10 bg-brand-white/90 dark:border-app-highlightDark/12 dark:bg-brand-white/5",
+                          : isSelected
+                            ? "border-app-highlight bg-app-highlight/15 dark:border-app-highlightDark dark:bg-brand-white/15"
+                            : "border-app-highlight/10 bg-brand-white/90 dark:border-app-highlightDark/12 dark:bg-brand-white/5",
                       ]
                         .filter(Boolean)
                         .join(" ")}
@@ -1024,9 +1322,30 @@ export default function WatchlistTabScreen() {
                             {symbol.name}
                           </Text>
                         </View>
-                        <Text className="text-[11px] font-bold uppercase tracking-wide text-app-highlight dark:text-app-highlightDark">
-                          {alreadyAdded ? "Added" : "Add"}
-                        </Text>
+                        <View className="flex-row items-center gap-1">
+                          {!alreadyAdded ? (
+                            <MaterialCommunityIcons
+                              name={
+                                isSelected
+                                  ? "checkbox-marked-circle"
+                                  : "plus-circle-outline"
+                              }
+                              size={18}
+                              color={
+                                isDarkMode
+                                  ? APP_COLORS.brand.white
+                                  : APP_COLORS.brand.purple
+                              }
+                            />
+                          ) : null}
+                          <Text className="text-[11px] font-bold uppercase tracking-wide text-app-highlight dark:text-app-highlightDark">
+                            {alreadyAdded
+                              ? "Added"
+                              : isSelected
+                                ? "Selected"
+                                : "Select"}
+                          </Text>
+                        </View>
                       </View>
                     </TouchableOpacity>
                   );
@@ -1035,15 +1354,37 @@ export default function WatchlistTabScreen() {
             </ScrollView>
           )}
 
-          <TouchableOpacity
-            activeOpacity={0.9}
-            onPress={closeAddSheet}
-            className="mt-3 rounded-xl bg-button-neutral px-4 py-3 dark:border dark:border-app-highlightDark/12 dark:bg-brand-white/5"
-          >
-            <Text className="text-center text-sm font-bold text-app-highlight dark:text-app-highlightDark">
-              Close
-            </Text>
-          </TouchableOpacity>
+          <View className="mt-3 flex-row gap-2.5">
+            <TouchableOpacity
+              activeOpacity={0.9}
+              onPress={closeAddSheet}
+              className="flex-1 rounded-xl bg-button-neutral px-4 py-3 dark:border dark:border-app-highlightDark/12 dark:bg-brand-white/5"
+            >
+              <Text className="text-center text-sm font-bold text-app-highlight dark:text-app-highlightDark">
+                Close
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              activeOpacity={0.9}
+              disabled={selectedSymbolsToAdd.length === 0}
+              onPress={() => {
+                void handleAddSelectedSymbols();
+              }}
+              className={[
+                "flex-1 rounded-xl bg-app-highlight px-4 py-3 dark:bg-app-highlightDark",
+                selectedSymbolsToAdd.length === 0 ? "opacity-45" : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+            >
+              <Text className="text-center text-sm font-bold text-brand-white dark:text-brand-purple">
+                {selectedSymbolsToAdd.length > 0
+                  ? `Add Selected (${selectedSymbolsToAdd.length})`
+                  : "Add Selected"}
+              </Text>
+            </TouchableOpacity>
+          </View>
         </BottomSheetView>
       </BottomSheetModal>
 

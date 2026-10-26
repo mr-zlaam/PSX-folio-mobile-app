@@ -1,12 +1,14 @@
 import React from "react";
 import {
+  Animated,
   DimensionValue,
   FlatList,
   FlatListProps,
-  KeyboardAvoidingView,
+  Keyboard,
   Modal,
-  Platform,
+  PanResponder,
   Pressable,
+  ScrollView,
   StyleProp,
   StyleSheet,
   TextInput,
@@ -16,6 +18,7 @@ import {
   ViewProps,
   ViewStyle,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 export type BottomSheetBackdropProps = {
   animatedIndex?: unknown;
@@ -44,10 +47,27 @@ export function BottomSheetView({
   style,
   ...rest
 }: ViewProps & { children?: React.ReactNode }) {
+  const flattenedStyle = StyleSheet.flatten(style) ?? {};
+  const hasFlexOne = flattenedStyle.flex === 1;
+
+  if (hasFlexOne) {
+    return (
+      <View style={style} {...rest}>
+        {children}
+      </View>
+    );
+  }
+
   return (
-    <View style={style} {...rest}>
+    <ScrollView
+      bounces={false}
+      showsVerticalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
+      contentContainerStyle={style}
+      {...rest}
+    >
       {children}
-    </View>
+    </ScrollView>
   );
 }
 
@@ -92,33 +112,25 @@ export type BottomSheetModalProps = {
   onChange?: (index: number) => void;
 };
 
-function resolveMaxSheetHeight(
+function resolveSnapHeight(
   snapPoints: ReadonlyArray<string | number> | undefined,
-  windowHeight: number,
-  maxDynamicContentSize?: number
+  availableHeight: number,
+  windowHeight: number
 ): DimensionValue {
-  if (
-    typeof maxDynamicContentSize === "number" &&
-    Number.isFinite(maxDynamicContentSize) &&
-    maxDynamicContentSize > 0
-  ) {
-    return Math.min(maxDynamicContentSize, windowHeight * 0.92);
-  }
-
   if (snapPoints && snapPoints.length > 0) {
-    const lastSnap = snapPoints[snapPoints.length - 1];
-    if (typeof lastSnap === "number" && Number.isFinite(lastSnap)) {
-      return Math.min(lastSnap, windowHeight * 0.92);
+    const targetSnap = snapPoints[snapPoints.length - 1];
+    if (typeof targetSnap === "number" && Number.isFinite(targetSnap)) {
+      return Math.min(targetSnap, availableHeight);
     }
-    if (typeof lastSnap === "string" && lastSnap.endsWith("%")) {
-      const pct = Number.parseFloat(lastSnap);
+    if (typeof targetSnap === "string" && targetSnap.endsWith("%")) {
+      const pct = Number.parseFloat(targetSnap);
       if (Number.isFinite(pct) && pct > 0) {
-        return Math.min((pct / 100) * windowHeight, windowHeight * 0.92);
+        return Math.min(Math.round((pct / 100) * windowHeight), availableHeight);
       }
     }
   }
 
-  return Math.round(windowHeight * 0.88);
+  return Math.min(Math.round(windowHeight * 0.82), availableHeight);
 }
 
 export const BottomSheetModal = React.forwardRef<
@@ -128,7 +140,7 @@ export const BottomSheetModal = React.forwardRef<
   {
     children,
     snapPoints,
-    enableDynamicSizing = false,
+    enablePanDownToClose = true,
     maxDynamicContentSize,
     backgroundStyle,
     handleIndicatorStyle,
@@ -140,24 +152,73 @@ export const BottomSheetModal = React.forwardRef<
   ref
 ) {
   const { height: windowHeight } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const [visible, setVisible] = React.useState(false);
+  const [keyboardHeight, setKeyboardHeight] = React.useState(0);
   const visibleRef = React.useRef(false);
+  const translateY = React.useRef(new Animated.Value(0)).current;
 
-  const handleClose = React.useCallback(() => {
+  React.useEffect(() => {
+    const showSub1 = Keyboard.addListener("keyboardWillShow", (event) => {
+      setKeyboardHeight(Math.max(0, event.endCoordinates?.height ?? 0));
+    });
+    const showSub2 = Keyboard.addListener("keyboardDidShow", (event) => {
+      setKeyboardHeight(Math.max(0, event.endCoordinates?.height ?? 0));
+    });
+    const hideSub1 = Keyboard.addListener("keyboardWillHide", () => {
+      setKeyboardHeight(0);
+    });
+    const hideSub2 = Keyboard.addListener("keyboardDidHide", () => {
+      setKeyboardHeight(0);
+    });
+
+    return () => {
+      showSub1.remove();
+      showSub2.remove();
+      hideSub1.remove();
+      hideSub2.remove();
+    };
+  }, []);
+
+  const finalizeClose = React.useCallback(() => {
     if (!visibleRef.current) {
       return;
     }
+    Keyboard.dismiss();
     visibleRef.current = false;
     setVisible(false);
+    translateY.setValue(0);
     onChange?.(-1);
     onDismiss?.();
-  }, [onChange, onDismiss]);
+  }, [onChange, onDismiss, translateY]);
+
+  const animateClose = React.useCallback(() => {
+    if (!visibleRef.current) {
+      return;
+    }
+    Keyboard.dismiss();
+    Animated.timing(translateY, {
+      toValue: Math.max(windowHeight, 600),
+      duration: 180,
+      useNativeDriver: true,
+    }).start(() => {
+      finalizeClose();
+    });
+  }, [finalizeClose, translateY, windowHeight]);
 
   const handleOpen = React.useCallback(() => {
     visibleRef.current = true;
+    translateY.setValue(Math.min(windowHeight * 0.35, 260));
     setVisible(true);
     onChange?.(0);
-  }, [onChange]);
+    Animated.spring(translateY, {
+      toValue: 0,
+      damping: 24,
+      stiffness: 260,
+      mass: 0.8,
+      useNativeDriver: true,
+    }).start();
+  }, [onChange, translateY, windowHeight]);
 
   React.useImperativeHandle(
     ref,
@@ -166,10 +227,10 @@ export const BottomSheetModal = React.forwardRef<
         handleOpen();
       },
       dismiss: () => {
-        handleClose();
+        finalizeClose();
       },
       close: () => {
-        handleClose();
+        finalizeClose();
       },
       expand: () => {
         handleOpen();
@@ -179,7 +240,7 @@ export const BottomSheetModal = React.forwardRef<
       },
       snapToIndex: (nextIndex: number) => {
         if (nextIndex < 0) {
-          handleClose();
+          finalizeClose();
         } else {
           handleOpen();
         }
@@ -188,56 +249,127 @@ export const BottomSheetModal = React.forwardRef<
         handleOpen();
       },
       forceClose: () => {
-        handleClose();
+        finalizeClose();
       },
     }),
-    [handleClose, handleOpen]
+    [finalizeClose, handleOpen]
   );
 
-  const resolvedHeight = resolveMaxSheetHeight(
+  const handlePanResponder = React.useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => enablePanDownToClose,
+        onMoveShouldSetPanResponder: (_evt, gestureState) =>
+          enablePanDownToClose &&
+          gestureState.dy > 4 &&
+          Math.abs(gestureState.dy) > Math.abs(gestureState.dx),
+        onPanResponderMove: (_evt, gestureState) => {
+          if (gestureState.dy > 0) {
+            translateY.setValue(gestureState.dy);
+          } else {
+            translateY.setValue(0);
+          }
+        },
+        onPanResponderRelease: (_evt, gestureState) => {
+          if (gestureState.dy > 56 || gestureState.vy > 0.5) {
+            animateClose();
+          } else {
+            Animated.spring(translateY, {
+              toValue: 0,
+              damping: 22,
+              stiffness: 260,
+              useNativeDriver: true,
+            }).start();
+          }
+        },
+        onPanResponderTerminate: () => {
+          Animated.spring(translateY, {
+            toValue: 0,
+            damping: 22,
+            stiffness: 260,
+            useNativeDriver: true,
+          }).start();
+        },
+      }),
+    [animateClose, enablePanDownToClose, translateY]
+  );
+
+  const topSafeMargin = Math.max(insets.top + 16, 44);
+  const bottomKeyboardOffset = keyboardHeight > 0 ? keyboardHeight : 0;
+  const availableHeight = Math.max(
+    220,
+    windowHeight - topSafeMargin - bottomKeyboardOffset
+  );
+  const maxAllowedHeight =
+    typeof maxDynamicContentSize === "number" &&
+    Number.isFinite(maxDynamicContentSize) &&
+    maxDynamicContentSize > 0
+      ? Math.min(maxDynamicContentSize, availableHeight)
+      : availableHeight;
+
+  const isMultiSnapOrFullSheet = Boolean(snapPoints && snapPoints.length > 1);
+  const targetSnapHeight = resolveSnapHeight(
     snapPoints,
-    windowHeight,
-    maxDynamicContentSize
+    maxAllowedHeight,
+    windowHeight
   );
-
-  const hasExplicitSnapHeight =
-    !enableDynamicSizing && snapPoints && snapPoints.length > 0;
 
   return (
     <Modal
       visible={visible}
       transparent
-      animationType="slide"
+      animationType="fade"
       statusBarTranslucent
-      onRequestClose={handleClose}
+      onRequestClose={animateClose}
     >
-      <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-        style={styles.overlay}
+      <View
+        style={[
+          styles.overlay,
+          {
+            paddingTop: topSafeMargin,
+            paddingBottom: bottomKeyboardOffset,
+          },
+        ]}
       >
-        <Pressable style={styles.backdrop} onPress={handleClose} />
-        <View
+        <Pressable style={styles.backdrop} onPress={animateClose} />
+        <Animated.View
           style={[
             styles.sheetContainer,
-            hasExplicitSnapHeight
-              ? { height: resolvedHeight, maxHeight: windowHeight * 0.92 }
-              : { maxHeight: resolvedHeight },
+            isMultiSnapOrFullSheet
+              ? {
+                  height: keyboardHeight > 0 ? maxAllowedHeight : targetSnapHeight,
+                  maxHeight: maxAllowedHeight,
+                }
+              : {
+                  maxHeight: maxAllowedHeight,
+                },
             backgroundStyle,
             style,
+            {
+              transform: [{ translateY }],
+            },
           ]}
         >
-          <View style={[styles.handleContainer, handleStyle]}>
+          <View
+            {...handlePanResponder.panHandlers}
+            style={[styles.handleContainer, handleStyle]}
+          >
             <View style={[styles.handleIndicator, handleIndicatorStyle]} />
           </View>
           <View
-            style={
-              hasExplicitSnapHeight ? styles.sheetBodyFill : styles.sheetBodyAuto
-            }
+            style={[
+              isMultiSnapOrFullSheet
+                ? styles.sheetBodyFill
+                : styles.sheetBodyAuto,
+              keyboardHeight === 0 && !isMultiSnapOrFullSheet
+                ? { paddingBottom: Math.max(insets.bottom, 12) }
+                : null,
+            ]}
           >
             {children}
           </View>
-        </View>
-      </KeyboardAvoidingView>
+        </Animated.View>
+      </View>
     </Modal>
   );
 });
@@ -261,13 +393,13 @@ const styles = StyleSheet.create({
   handleContainer: {
     alignItems: "center",
     justifyContent: "center",
-    paddingTop: 10,
-    paddingBottom: 6,
+    paddingTop: 14,
+    paddingBottom: 12,
   },
   handleIndicator: {
-    width: 40,
-    height: 4,
-    borderRadius: 2,
+    width: 42,
+    height: 5,
+    borderRadius: 2.5,
     backgroundColor: "#888888",
   },
   sheetBodyFill: {

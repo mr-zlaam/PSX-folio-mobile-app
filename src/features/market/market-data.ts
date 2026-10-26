@@ -4,6 +4,7 @@ import { shouldFetchLiveFromDelayedFeed } from "@/src/features/market/market-sta
 import {
   fetchPsxEodRows,
   fetchPsxIntradayRows,
+  getAggregateMarketActivityFallback,
   ingestPsxHtml,
   parseConstituentsFromHtml,
 } from "@/src/lib/psx-client";
@@ -790,9 +791,37 @@ async function upsertConstituentsCache(
   await writeConstituentsStore(nextStore);
 }
 
+function computeConstituentActivity(constituents: MarketIndexConstituent[]): {
+  volume: number;
+  valueTraded: number;
+} {
+  let volume = 0;
+  let valueTraded = 0;
+
+  for (const item of constituents) {
+    const itemVolume =
+      Number.isFinite(item.volume) && item.volume > 0 ? item.volume : 0;
+    const itemPrice =
+      Number.isFinite(item.current) && item.current > 0
+        ? item.current
+        : Number.isFinite(item.ldcp) && item.ldcp > 0
+          ? item.ldcp
+          : 0;
+    volume += itemVolume;
+    valueTraded += itemVolume * itemPrice;
+  }
+
+  return {
+    volume,
+    valueTraded,
+  };
+}
+
 function buildMarketIndexDetail(
   snapshot: MarketIndexSnapshot,
-  eodRows: MarketEodRow[]
+  eodRows: MarketEodRow[],
+  constituents: MarketIndexConstituent[] = [],
+  fallbackActivity?: { volume: number; valueTraded: number }
 ): MarketIndexDetailSnapshot {
   const openPrice =
     eodRows.length > 0 && Number.isFinite(eodRows[0].openPrice)
@@ -830,10 +859,28 @@ function buildMarketIndexDetail(
       ? Math.max(...week52CloseValues)
       : snapshot.highPrice;
 
+  const constituentActivity = computeConstituentActivity(constituents);
+  const resolvedVolume =
+    constituentActivity.volume > 0
+      ? constituentActivity.volume
+      : snapshot.volume > 0
+        ? snapshot.volume
+        : fallbackActivity?.volume ?? 0;
+  const resolvedValueTraded =
+    constituentActivity.valueTraded > 0
+      ? constituentActivity.valueTraded
+      : snapshot.value > 0
+        ? snapshot.value
+        : fallbackActivity?.valueTraded ?? 0;
+
   return {
-    snapshot,
-    volume: snapshot.volume,
-    valueTraded: snapshot.value,
+    snapshot: {
+      ...snapshot,
+      volume: resolvedVolume,
+      value: resolvedValueTraded,
+    },
+    volume: resolvedVolume,
+    valueTraded: resolvedValueTraded,
     openPrice: Number.isFinite(openPrice) ? openPrice : 0,
     lastDayClose: Number.isFinite(lastDayClose) ? lastDayClose : 0,
     dayLow: snapshot.lowPrice,
@@ -1046,11 +1093,19 @@ export async function getCachedMarketIndexDetail(
     return null;
   }
 
-  const cachedSnapshot = (
-    await getCachedMarketSnapshot()
-  ).find((snapshot) => snapshot.code === definition.code);
+  const [allSnapshots, cachedConstituents] = await Promise.all([
+    getCachedMarketSnapshot(),
+    getCachedMarketIndexConstituents(definition.code),
+  ]);
+  const cachedSnapshot = allSnapshots.find(
+    (snapshot) => snapshot.code === definition.code
+  );
   const snapshot = cachedSnapshot ?? getFallbackSnapshot(definition, "fallback");
-  return buildMarketIndexDetail(snapshot, []);
+  return buildMarketIndexDetail(
+    snapshot,
+    [],
+    cachedConstituents?.items ?? []
+  );
 }
 
 export async function getLatestMarketIndexDetail(
@@ -1069,7 +1124,9 @@ export async function getLatestMarketIndexDetail(
     cachedDetail &&
       cachedDetail.snapshot.asOf !== null &&
       Number.isFinite(cachedDetail.snapshot.latestPrice) &&
-      cachedDetail.snapshot.latestPrice > 0
+      cachedDetail.snapshot.latestPrice > 0 &&
+      cachedDetail.volume > 0 &&
+      cachedDetail.valueTraded > 0
   );
   const shouldUseCache = await shouldPreferCachedMarketData({
     forceLive: options?.forceLive === true,
@@ -1081,10 +1138,18 @@ export async function getLatestMarketIndexDetail(
   }
 
   try {
-    const [intradayRows, eodRows] = await Promise.all([
-      fetchTimeseriesRowsFromApi(definition.code, "int").catch(() => []),
-      fetchEodRowsFromApi(definition.code).catch(() => []),
-    ]);
+    const [intradayRows, eodRows, constituentsSnapshot, fallbackActivity] =
+      await Promise.all([
+        fetchTimeseriesRowsFromApi(definition.code, "int").catch(() => []),
+        fetchEodRowsFromApi(definition.code).catch(() => []),
+        getLatestMarketIndexConstituents(definition.code, options).catch(
+          () => null
+        ),
+        getAggregateMarketActivityFallback().catch(() => ({
+          volume: 0,
+          valueTraded: 0,
+        })),
+      ]);
     const normalizedEodRows = eodRows;
     const eodAsTimeseries = mapEodRowsToTimeseriesRows(normalizedEodRows);
     const primaryRows =
@@ -1102,14 +1167,20 @@ export async function getLatestMarketIndexDetail(
       primaryRows.length > 0
         ? getPreviousCloseFromEodRows(normalizedEodRows, primaryRows[0].timestamp)
         : null;
-    const snapshot = toSnapshot(
+    const rawSnapshot = toSnapshot(
       definition,
       primaryRows,
       "live",
       previousCloseFromEod
     );
-    await upsertCachedSnapshot(snapshot);
-    return buildMarketIndexDetail(snapshot, normalizedEodRows);
+    const detail = buildMarketIndexDetail(
+      rawSnapshot,
+      normalizedEodRows,
+      constituentsSnapshot?.items ?? [],
+      fallbackActivity
+    );
+    await upsertCachedSnapshot(detail.snapshot);
+    return detail;
   } catch {
     return cachedDetail;
   }

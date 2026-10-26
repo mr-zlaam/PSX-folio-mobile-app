@@ -823,6 +823,94 @@ async function importWorkbookContent(workbookContent: string): Promise<WorkbookI
   };
 }
 
+function parseCsvLine(line: string): string[] {
+  const result: string[] = [];
+  let current = "";
+  let inQuotes = false;
+
+  for (let index = 0; index < line.length; index += 1) {
+    const ch = line[index];
+    if (ch === '"') {
+      if (inQuotes && line[index + 1] === '"') {
+        current += '"';
+        index += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === "," && !inQuotes) {
+      result.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  result.push(current.trim());
+  return result;
+}
+
+function tryParseHoldingsFromCsv(content: string): TradeOrderRecord[] | null {
+  const lines = content
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (lines.length < 2) {
+    return null;
+  }
+
+  const headers = parseCsvLine(lines[0]!.replace(/^\uFEFF/, "")).map((h) =>
+    h.toLowerCase()
+  );
+  const symbolIdx = headers.findIndex((h) => h === "symbol" || h === "ticker");
+  const unitsIdx = headers.findIndex(
+    (h) => h === "units" || h === "shares" || h === "quantity" || h === "qty"
+  );
+  const priceIdx = headers.findIndex(
+    (h) =>
+      h === "avg price" ||
+      h === "average price" ||
+      h === "price" ||
+      h === "buy price"
+  );
+
+  if (symbolIdx < 0 || unitsIdx < 0 || priceIdx < 0) {
+    return null;
+  }
+
+  const nowIso = new Date().toISOString();
+  const trades: TradeOrderRecord[] = [];
+  for (let index = 1; index < lines.length; index += 1) {
+    const cells = parseCsvLine(lines[index]!);
+    const symbol = normalizeSymbol(cells[symbolIdx] ?? "");
+    const units = parseFiniteNumber((cells[unitsIdx] ?? "").replace(/,/g, ""));
+    const price = parseFiniteNumber((cells[priceIdx] ?? "").replace(/,/g, ""));
+
+    if (
+      symbol.length > 0 &&
+      units !== null &&
+      units > 0 &&
+      price !== null &&
+      price > 0
+    ) {
+      trades.push({
+        id: `csv_import_${Date.now()}_${index}`,
+        createdAt: nowIso,
+        tradedAt: nowIso,
+        symbol,
+        side: "buy",
+        price,
+        units: Math.round(units),
+        brokerMode: "saved",
+        brokerName: null,
+        brokerFeeType: "percentage",
+        brokerFeeValue: 0,
+      });
+    }
+  }
+
+  return trades.length > 0 ? trades : null;
+}
+
 export async function importPortfolioWorkbookBackupFromFile(
   fileUri: string
 ): Promise<WorkbookImportSummary> {
@@ -838,11 +926,30 @@ export async function importPortfolioWorkbookBackupFromFile(
     normalizedContent.includes("psx-backup-raw") &&
     normalizedContent.includes("<table");
 
-  if (!looksLikeWorkbook) {
-    throw new Error(
-      "Unsupported backup format. Please select an XLS backup exported from this app."
-    );
+  if (looksLikeWorkbook) {
+    return importWorkbookContent(workbookContent);
   }
 
-  return importWorkbookContent(workbookContent);
+  const csvTrades = tryParseHoldingsFromCsv(workbookContent);
+  if (csvTrades) {
+    await Promise.all([
+      replaceSavedTradeOrders(csvTrades),
+      replaceSavedDepositRecords([]),
+      replaceSavedDividendRecords([]),
+      replaceSavedBonusShareRecords([]),
+    ]);
+    emitPortfolioReset({
+      createdAt: new Date().toISOString(),
+    });
+    return {
+      trades: csvTrades.length,
+      deposits: 0,
+      dividends: 0,
+      bonuses: 0,
+    };
+  }
+
+  throw new Error(
+    "Unsupported backup format. Please select an XLS or CSV backup exported from this app."
+  );
 }

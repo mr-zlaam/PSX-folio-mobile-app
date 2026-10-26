@@ -772,6 +772,32 @@ async function getTopIndexFallback(code: string): Promise<ParsedTopIndexItem | n
   return cachedTopIndices.get(normalizedCode) ?? null;
 }
 
+export async function getAggregateMarketActivityFallback(): Promise<{
+  volume: number;
+  valueTraded: number;
+}> {
+  const quotesMap = await ensureConstituentQuotesLoaded(false);
+  let totalVolume = 0;
+  let totalValueTraded = 0;
+
+  for (const item of quotesMap.values()) {
+    const vol = Number.isFinite(item.volume) && item.volume > 0 ? item.volume : 0;
+    const price =
+      Number.isFinite(item.current) && item.current > 0
+        ? item.current
+        : Number.isFinite(item.ldcp) && item.ldcp > 0
+          ? item.ldcp
+          : 0;
+    totalVolume += vol;
+    totalValueTraded += vol * price;
+  }
+
+  return {
+    volume: totalVolume,
+    valueTraded: totalValueTraded,
+  };
+}
+
 const KNOWN_INDEX_CODES = new Set([
   "KSE100",
   "KSE100PR",

@@ -129,6 +129,49 @@ export async function addSymbolToWatchlist(symbol: string): Promise<boolean> {
   return true;
 }
 
+export async function addMultipleSymbolsToWatchlist(
+  symbols: string[]
+): Promise<string[]> {
+  const normalizedSymbols = Array.from(
+    new Set(
+      symbols
+        .map((symbol) => normalizeSymbol(symbol))
+        .filter((symbol) => symbol.length > 0)
+    )
+  );
+  if (normalizedSymbols.length === 0) {
+    return [];
+  }
+
+  const store = await readStore();
+  const existingSet = new Set(store.items.map((item) => item.symbol));
+  const nowIso = new Date().toISOString();
+  const newlyAdded: WatchlistItem[] = [];
+
+  for (const symbol of normalizedSymbols) {
+    if (!existingSet.has(symbol)) {
+      existingSet.add(symbol);
+      newlyAdded.push({
+        symbol,
+        addedAt: nowIso,
+      });
+    }
+  }
+
+  if (newlyAdded.length === 0) {
+    return [];
+  }
+
+  const nextStore: WatchlistStore = {
+    version: 1,
+    items: [...newlyAdded, ...store.items],
+    updatedAt: nowIso,
+  };
+
+  await writeStore(nextStore);
+  return newlyAdded.map((item) => item.symbol);
+}
+
 export async function removeSymbolFromWatchlist(symbol: string): Promise<void> {
   const normalizedSymbol = normalizeSymbol(symbol);
   if (normalizedSymbol.length === 0) {

@@ -925,12 +925,7 @@ export default function PortfolioTabScreen() {
     setIsBackupBusy(true);
     try {
       const pickerResult = await DocumentPicker.getDocumentAsync({
-        type: [
-          "application/vnd.ms-excel",
-          "application/xls",
-          "application/octet-stream",
-          "public.plain-text",
-        ],
+        type: "*/*",
         copyToCacheDirectory: true,
         multiple: false,
       });
