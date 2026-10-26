@@ -2,11 +2,15 @@ import * as FileSystem from "expo-file-system/legacy";
 import { getCachedDpsMarketStatus } from "@/src/features/market/dps-market-status";
 import { shouldFetchLiveFromDelayedFeed } from "@/src/features/market/market-status";
 import { getMemoryCache, setMemoryCache } from "@/src/lib/memory-cache";
+import {
+  fetchPsxEodRows,
+  fetchPsxIntradayRows,
+  fetchPsxSymbolsPayload,
+} from "@/src/lib/psx-client";
 
 export const PSX_SYMBOLS_ENDPOINT = "https://dps.psx.com.pk/symbols";
 export const PSX_INTRADAY_ENDPOINT_BASE = "https://dps.psx.com.pk/timeseries/int";
 export const PSX_EOD_ENDPOINT_BASE = "https://dps.psx.com.pk/timeseries/eod";
-const PSX_NETWORK_TIMEOUT_MS = 5_000;
 
 const SYMBOLS_CACHE_FILE_URI = FileSystem.documentDirectory
   ? `${FileSystem.documentDirectory}psx-symbols-cache.json`
@@ -59,26 +63,6 @@ type RawSymbol = Partial<{
   isETF: unknown;
   isDebt: unknown;
 }>;
-
-async function fetchWithTimeout(
-  input: string,
-  init?: RequestInit,
-  timeoutMs = PSX_NETWORK_TIMEOUT_MS
-): Promise<Response> {
-  const abortController = new AbortController();
-  const timeoutId = setTimeout(() => {
-    abortController.abort();
-  }, timeoutMs);
-
-  try {
-    return await fetch(input, {
-      ...init,
-      signal: abortController.signal,
-    });
-  } finally {
-    clearTimeout(timeoutId);
-  }
-}
 
 function sanitizeSymbol(rawSymbol: RawSymbol): PsxSymbol | null {
   if (typeof rawSymbol.symbol !== "string" || rawSymbol.symbol.trim().length === 0) {
@@ -157,22 +141,30 @@ async function writeSymbolsToCache(symbols: PsxSymbol[]): Promise<void> {
 }
 
 async function fetchSymbolsFromApi(): Promise<PsxSymbol[]> {
-  const response = await fetchWithTimeout(PSX_SYMBOLS_ENDPOINT, {
-    headers: { Accept: "application/json" },
-  });
-
-  if (!response.ok) {
-    throw new Error(`Symbol request failed with status ${response.status}`);
-  }
-
-  const payload = (await response.json()) as unknown;
-  if (!Array.isArray(payload)) {
-    throw new Error("Symbol API payload is not an array");
-  }
+  const payload = await fetchPsxSymbolsPayload();
+  const cachedSymbols = await readSymbolsFromCache();
+  const cachedSectorBySymbol = new Map(
+    (cachedSymbols ?? []).map((item) => [item.symbol, item.sectorName])
+  );
 
   const sanitizedSymbols = payload
     .map((rawSymbol) => sanitizeSymbol(rawSymbol as RawSymbol))
-    .filter((symbolItem): symbolItem is PsxSymbol => symbolItem !== null);
+    .filter((symbolItem): symbolItem is PsxSymbol => symbolItem !== null)
+    .map((symbolItem) => {
+      if (
+        (symbolItem.sectorName === "EQUITY" || symbolItem.sectorName === "UNKNOWN") &&
+        cachedSectorBySymbol.has(symbolItem.symbol)
+      ) {
+        const cachedSector = cachedSectorBySymbol.get(symbolItem.symbol);
+        if (cachedSector && cachedSector !== "UNKNOWN") {
+          return {
+            ...symbolItem,
+            sectorName: cachedSector,
+          };
+        }
+      }
+      return symbolItem;
+    });
 
   if (sanitizedSymbols.length === 0) {
     throw new Error("Symbol API returned no valid symbols");
@@ -318,6 +310,12 @@ function deriveQuoteFromRows(
   }
 
   const latestRow = rows[0];
+  const latestDayKey = getDayKeyFromEpochSeconds(latestRow[0]);
+  const latestDayRows = rows.filter(
+    (row) => getDayKeyFromEpochSeconds(row[0]) === latestDayKey
+  );
+  const effectiveTodayRows = latestDayRows.length > 0 ? latestDayRows : [latestRow];
+
   const previousRow = rows[1] ?? latestRow;
   const lastPrice = latestRow[1];
   const previousPrice =
@@ -325,16 +323,16 @@ function deriveQuoteFromRows(
     Number.isFinite(previousCloseOverride) &&
     previousCloseOverride > 0
       ? previousCloseOverride
-      : previousRow[1];
-  const highPrice = rows.reduce(
+      : getPreviousCloseFromIntradayRows(rows) ?? previousRow[1];
+  const highPrice = effectiveTodayRows.reduce(
     (currentHigh, row) => (row[1] > currentHigh ? row[1] : currentHigh),
-    rows[0][1]
+    effectiveTodayRows[0][1]
   );
-  const lowPrice = rows.reduce(
+  const lowPrice = effectiveTodayRows.reduce(
     (currentLow, row) => (row[1] < currentLow ? row[1] : currentLow),
-    rows[0][1]
+    effectiveTodayRows[0][1]
   );
-  const totalVolume = rows.reduce(
+  const totalVolume = effectiveTodayRows.reduce(
     (runningTotal, row) => runningTotal + Math.max(0, row[2]),
     0
   );
@@ -430,29 +428,8 @@ async function writeEodRowsToCache(symbol: string, rows: EodRow[]): Promise<void
 
 async function fetchIntradayRowsFromApi(symbol: string): Promise<IntradayRow[]> {
   const normalizedSymbol = symbol.trim().toUpperCase();
-  const response = await fetchWithTimeout(
-    `${PSX_INTRADAY_ENDPOINT_BASE}/${encodeURIComponent(normalizedSymbol)}`,
-    {
-      headers: { Accept: "application/json" },
-    }
-  );
-
-  if (!response.ok) {
-    throw new Error(
-      `Intraday request failed for ${normalizedSymbol} (${response.status})`
-    );
-  }
-
-  const payload = (await response.json()) as {
-    status?: unknown;
-    data?: unknown;
-  };
-
-  if (typeof payload.status === "number" && payload.status !== 1) {
-    throw new Error(`Intraday API returned non-success status for ${normalizedSymbol}`);
-  }
-
-  const rows = normalizeIntradayRows(payload.data);
+  const rawRows = await fetchPsxIntradayRows(normalizedSymbol);
+  const rows = normalizeIntradayRows(rawRows);
   if (rows.length === 0) {
     throw new Error(`Intraday API returned empty rows for ${normalizedSymbol}`);
   }
@@ -462,27 +439,8 @@ async function fetchIntradayRowsFromApi(symbol: string): Promise<IntradayRow[]> 
 
 async function fetchEodRowsFromApi(symbol: string): Promise<EodRow[]> {
   const normalizedSymbol = symbol.trim().toUpperCase();
-  const response = await fetchWithTimeout(
-    `${PSX_EOD_ENDPOINT_BASE}/${encodeURIComponent(normalizedSymbol)}`,
-    {
-      headers: { Accept: "application/json" },
-    }
-  );
-
-  if (!response.ok) {
-    throw new Error(`EOD request failed for ${normalizedSymbol} (${response.status})`);
-  }
-
-  const payload = (await response.json()) as {
-    status?: unknown;
-    data?: unknown;
-  };
-
-  if (typeof payload.status === "number" && payload.status !== 1) {
-    throw new Error(`EOD API returned non-success status for ${normalizedSymbol}`);
-  }
-
-  const rows = normalizeEodRows(payload.data);
+  const rawRows = await fetchPsxEodRows(normalizedSymbol);
+  const rows = normalizeEodRows(rawRows);
   if (rows.length === 0) {
     throw new Error(`EOD API returned empty rows for ${normalizedSymbol}`);
   }
@@ -526,7 +484,7 @@ export async function getCachedSymbols(): Promise<PsxSymbol[]> {
 
 export async function getLatestSymbols(): Promise<PsxSymbol[]> {
   const memoryCached = getMemoryCache<PsxSymbol[]>("trade-data", "symbols", 30_000);
-  if (memoryCached) {
+  if (memoryCached && memoryCached.length >= 200) {
     return memoryCached;
   }
 
@@ -624,21 +582,20 @@ export async function getLatestSymbolQuote(
   }
 
   try {
-    const [liveRows, liveEodRows] = await Promise.all([
-      fetchIntradayRowsFromApi(normalizedSymbol),
-      fetchEodRowsFromApi(normalizedSymbol).catch(() => [] as EodRow[]),
-    ]);
-
-    const previousClose =
-      getPreviousCloseFromIntradayRows(liveRows) ??
-      getPreviousCloseFromEodRows(liveEodRows, liveRows[0][0]) ??
-      0;
+    const liveRows = await fetchIntradayRowsFromApi(normalizedSymbol);
+    let previousClose = getPreviousCloseFromIntradayRows(liveRows);
+    if (previousClose === null) {
+      const liveEodRows = await fetchEodRowsFromApi(normalizedSymbol).catch(
+        () => [] as EodRow[]
+      );
+      previousClose = getPreviousCloseFromEodRows(liveEodRows, liveRows[0][0]);
+    }
 
     const liveQuote = deriveQuoteFromRows(
       normalizedSymbol,
       liveRows,
       "live",
-      previousClose
+      previousClose ?? 0
     );
     if (!liveQuote) {
       throw new Error(`Unable to derive intraday quote for ${normalizedSymbol}`);
@@ -662,14 +619,14 @@ export async function getStrictLiveSymbolQuote(symbol: string): Promise<SymbolQu
     return getSymbolQuoteFallback(symbol);
   }
 
-  const [liveRows, liveEodRows] = await Promise.all([
-    fetchIntradayRowsFromApi(normalizedSymbol),
-    fetchEodRowsFromApi(normalizedSymbol).catch(() => [] as EodRow[]),
-  ]);
-
-  const previousClose =
-    getPreviousCloseFromIntradayRows(liveRows) ??
-    getPreviousCloseFromEodRows(liveEodRows, liveRows[0][0]);
+  const liveRows = await fetchIntradayRowsFromApi(normalizedSymbol);
+  let previousClose = getPreviousCloseFromIntradayRows(liveRows);
+  if (previousClose === null) {
+    const liveEodRows = await fetchEodRowsFromApi(normalizedSymbol).catch(
+      () => [] as EodRow[]
+    );
+    previousClose = getPreviousCloseFromEodRows(liveEodRows, liveRows[0][0]);
+  }
 
   const liveQuote = deriveQuoteFromRows(
     normalizedSymbol,

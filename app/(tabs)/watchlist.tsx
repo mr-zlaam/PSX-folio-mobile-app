@@ -400,7 +400,7 @@ export default function WatchlistTabScreen() {
         })
       );
 
-      return quotePairs.some(([, quote]) => {
+      return quotePairs.every(([, quote]) => {
         return quote.asOf !== null || quote.lastPrice > 0 || quote.previousClose > 0;
       });
     },
@@ -408,7 +408,11 @@ export default function WatchlistTabScreen() {
   );
 
   const loadWatchlistLatest = React.useCallback(
-    async (items: WatchlistItem[], symbolsByCode: Map<string, PsxSymbol>) => {
+    async (
+      items: WatchlistItem[],
+      symbolsByCode: Map<string, PsxSymbol>,
+      forceLive = false
+    ) => {
       if (items.length === 0) {
         setRows([]);
         return;
@@ -416,7 +420,9 @@ export default function WatchlistTabScreen() {
 
       const quotePairs = await Promise.all(
         items.map(async (item) => {
-          const quote = await getLatestSymbolQuote(item.symbol);
+          const quote = await getLatestSymbolQuote(item.symbol, {
+            forceLive,
+          });
           return [item, quote] as const;
         })
       );
@@ -462,7 +468,7 @@ export default function WatchlistTabScreen() {
         );
       }
 
-      const hasUsableCachedSymbols = cachedSymbols.length > 0;
+      const hasUsableCachedSymbols = cachedSymbols.length >= 200;
       let isMarketOpen = true;
       if (!forceLive) {
         try {
@@ -492,7 +498,7 @@ export default function WatchlistTabScreen() {
       }
 
       const symbolsByCode = buildSymbolsByCode(symbolsForRows);
-      await loadWatchlistLatest(items, symbolsByCode);
+      await loadWatchlistLatest(items, symbolsByCode, forceLive);
     } finally {
       setIsLoadingRows(false);
     }
@@ -634,7 +640,7 @@ export default function WatchlistTabScreen() {
           `${normalizedSymbol} has been added successfully.`,
           "success"
         );
-        void hydrateWatchlist(false);
+        void hydrateWatchlist(false, true);
       } catch {
         showNotice("Add Failed", "Could not add symbol to watchlist.", "error");
       }
@@ -784,6 +790,7 @@ export default function WatchlistTabScreen() {
     >
       {shouldShowCenterLoader ? (
         <View
+          key="watchlist-center-loader"
           className="w-full flex-1 gap-3 px-5 pt-3.5"
           style={{ minHeight: Math.max(windowHeight - insets.bottom - 220, 460) }}
         >
@@ -801,7 +808,10 @@ export default function WatchlistTabScreen() {
           ))}
         </View>
       ) : shouldShowEmptyState ? (
-        <View className="flex-1 items-center justify-center px-6">
+        <View
+          key="watchlist-empty"
+          className="flex-1 items-center justify-center px-6"
+        >
           <Text className="text-3xl font-extrabold text-app-text dark:text-app-textDark">
             Watchlist
           </Text>
@@ -818,7 +828,7 @@ export default function WatchlistTabScreen() {
           </View>
         </View>
       ) : shouldShowRowsLoader ? (
-        <View className="flex-1 gap-3 px-5 pt-3.5">
+        <View key="watchlist-rows-loader" className="flex-1 gap-3 px-5 pt-3.5">
           <View className="rounded-2xl bg-brand-white/95 px-4 py-3 shadow-md shadow-app-highlight/30 dark:shadow-none dark:border dark:border-app-highlightDark/25 dark:bg-brand-white/10">
             <View className="flex-row items-center justify-between">
               <Text className="text-2xl font-extrabold text-app-text dark:text-app-textDark">
@@ -928,6 +938,7 @@ export default function WatchlistTabScreen() {
       <BottomSheetModal
         ref={addSheetRef}
         snapPoints={addSheetSnapPoints}
+        enableDynamicSizing={false}
         enablePanDownToClose
         keyboardBehavior="extend"
         keyboardBlurBehavior="restore"

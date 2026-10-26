@@ -2025,6 +2025,7 @@ export default function StockDetailScreen() {
       <BottomSheetModal
         ref={fundamentalsFilterSheetRef}
         snapPoints={fundamentalsFilterSheetSnapPoints}
+        enableDynamicSizing={false}
         enablePanDownToClose
         backdropComponent={announcementFilterSheetBackdrop}
         backgroundStyle={{
@@ -2109,6 +2110,7 @@ export default function StockDetailScreen() {
       <BottomSheetModal
         ref={announcementFilterSheetRef}
         snapPoints={announcementFilterSheetSnapPoints}
+        enableDynamicSizing={false}
         enablePanDownToClose
         backdropComponent={announcementFilterSheetBackdrop}
         backgroundStyle={{

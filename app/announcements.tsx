@@ -415,6 +415,7 @@ export default function AnnouncementsScreen() {
       <BottomSheetModal
         ref={sourceSheetRef}
         snapPoints={sourceSheetSnapPoints}
+        enableDynamicSizing={false}
         enablePanDownToClose
         backdropComponent={sourceSheetBackdrop}
         backgroundStyle={{

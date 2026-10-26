@@ -526,8 +526,8 @@ export default function StocksTabScreen() {
 
       try {
         const cachedSymbols = await getCachedSymbols();
-        const hasUsableCachedSymbols = cachedSymbols.length > 0;
-        if (hasUsableCachedSymbols && isMountedRef.current) {
+        const hasUsableCachedSymbols = cachedSymbols.length >= 200;
+        if (cachedSymbols.length > 0 && isMountedRef.current) {
           setSymbols(sortSymbolsAlphabetically(cachedSymbols));
           if (showLoader && isMountedRef.current) {
             setIsBootstrapping(false);
@@ -1095,13 +1095,16 @@ export default function StocksTabScreen() {
         }
       >
         {isBootstrapping ? (
-          <View className="gap-2">
+          <View key="stocks-bootstrapping" className="gap-2">
             {Array.from({ length: stocksSkeletonRowCount }).map((_, index) => (
               <StockRowSkeleton key={`stock-row-skeleton-${index}`} />
             ))}
           </View>
         ) : symbols.length === 0 ? (
-          <View className="items-center justify-center px-4 pt-6">
+          <View
+            key="stocks-empty"
+            className="items-center justify-center px-4 pt-6"
+          >
             <Text className="text-base font-bold text-app-text dark:text-app-textDark">
               No stocks available
             </Text>
@@ -1110,7 +1113,10 @@ export default function StocksTabScreen() {
             </Text>
           </View>
         ) : (
-          <View className="items-center justify-center px-4 pt-6">
+          <View
+            key="stocks-no-match"
+            className="items-center justify-center px-4 pt-6"
+          >
             <Text className="text-base font-bold text-app-text dark:text-app-textDark">
               No match found
             </Text>
@@ -1207,6 +1213,7 @@ export default function StocksTabScreen() {
       <BottomSheetModal
         ref={filterSheetRef}
         snapPoints={filterSheetSnapPoints}
+        enableDynamicSizing={false}
         enablePanDownToClose
         backdropComponent={filterSheetBackdrop}
         backgroundStyle={{

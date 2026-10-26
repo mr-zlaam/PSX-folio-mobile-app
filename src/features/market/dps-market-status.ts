@@ -1,5 +1,6 @@
 import * as FileSystem from "expo-file-system/legacy";
 import { getMemoryCache, setMemoryCache } from "@/src/lib/memory-cache";
+import { ingestPsxHtml } from "@/src/lib/psx-client";
 
 type DpsMarketStatusSource = "live" | "cache" | "fallback";
 
@@ -315,6 +316,7 @@ async function fetchLiveMarketStatus(): Promise<DpsMarketStatusSnapshot> {
   }
 
   const html = await response.text();
+  ingestPsxHtml(html);
   const parsedSnapshot = parseLiveSnapshotFromHtml(html);
   if (!parsedSnapshot) {
     throw new Error("DPS market status could not be parsed.");

@@ -1,9 +1,10 @@
 import * as FileSystem from "expo-file-system/legacy";
 import { getCachedDpsMarketStatus } from "@/src/features/market/dps-market-status";
 import { shouldFetchLiveFromDelayedFeed } from "@/src/features/market/market-status";
-
-const PSX_INTRADAY_ENDPOINT_BASE = "https://dps.psx.com.pk/timeseries/int";
-const PSX_EOD_ENDPOINT_BASE = "https://dps.psx.com.pk/timeseries/eod";
+import {
+  fetchPsxEodRows,
+  fetchPsxIntradayRows,
+} from "@/src/lib/psx-client";
 
 export type StockChartRange = "1D" | "1M" | "6M" | "YTD" | "1Y" | "3Y" | "5Y";
 
@@ -147,34 +148,6 @@ async function writeRowsToCache<T>(
   }
 }
 
-async function fetchRowsFromApi(
-  endpoint: string,
-  normalizedSymbol: string
-): Promise<unknown[]> {
-  const response = await fetch(endpoint, {
-    headers: { Accept: "application/json" },
-  });
-
-  if (!response.ok) {
-    throw new Error(`Request failed for ${normalizedSymbol} (${response.status})`);
-  }
-
-  const payload = (await response.json()) as {
-    status?: unknown;
-    data?: unknown;
-  };
-
-  if (typeof payload.status === "number" && payload.status !== 1) {
-    throw new Error(`API returned non-success status for ${normalizedSymbol}`);
-  }
-
-  if (!Array.isArray(payload.data)) {
-    throw new Error(`API returned invalid rows for ${normalizedSymbol}`);
-  }
-
-  return payload.data;
-}
-
 async function getCachedIntradayRows(symbol: string): Promise<IntradayRow[]> {
   const rows = await readRowsFromCache(
     getIntradayCacheFileUri(symbol),
@@ -190,10 +163,7 @@ async function getCachedEodRows(symbol: string): Promise<EodRow[]> {
 
 async function getLatestIntradayRows(symbol: string): Promise<IntradayRow[]> {
   const normalizedSymbol = symbol.trim().toUpperCase();
-  const payloadRows = await fetchRowsFromApi(
-    `${PSX_INTRADAY_ENDPOINT_BASE}/${encodeURIComponent(normalizedSymbol)}`,
-    normalizedSymbol
-  );
+  const payloadRows = await fetchPsxIntradayRows(normalizedSymbol);
   const rows = normalizeIntradayRows(payloadRows);
   if (rows.length === 0) {
     throw new Error(`Intraday API returned empty rows for ${normalizedSymbol}`);
@@ -205,10 +175,7 @@ async function getLatestIntradayRows(symbol: string): Promise<IntradayRow[]> {
 
 async function getLatestEodRows(symbol: string): Promise<EodRow[]> {
   const normalizedSymbol = symbol.trim().toUpperCase();
-  const payloadRows = await fetchRowsFromApi(
-    `${PSX_EOD_ENDPOINT_BASE}/${encodeURIComponent(normalizedSymbol)}`,
-    normalizedSymbol
-  );
+  const payloadRows = await fetchPsxEodRows(normalizedSymbol);
   const rows = normalizeEodRows(payloadRows);
   if (rows.length === 0) {
     throw new Error(`EOD API returned empty rows for ${normalizedSymbol}`);

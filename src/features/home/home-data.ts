@@ -1,5 +1,6 @@
 import * as FileSystem from "expo-file-system/legacy";
 import { HomeSnapshot } from "@/src/features/home/types";
+import { fetchPsxEodRows } from "@/src/lib/psx-client";
 
 export const KSE100_EOD_ENDPOINT = "https://dps.psx.com.pk/timeseries/eod/KSE100";
 export const MOCK_LATEST_KSE100_POINTS = 154292.25;
@@ -167,27 +168,8 @@ async function writeRowsToCache(rows: Kse100TimeseriesRow[]): Promise<void> {
 }
 
 async function fetchRowsFromApi(): Promise<Kse100TimeseriesRow[]> {
-  const response = await fetch(KSE100_EOD_ENDPOINT, {
-    headers: { Accept: "application/json" },
-  });
-
-  if (!response.ok) {
-    throw new Error(`KSE-100 request failed with status ${response.status}`);
-  }
-
-  const parsedPayload = (await response.json()) as {
-    status?: unknown;
-    data?: unknown;
-  };
-
-  if (
-    typeof parsedPayload.status === "number" &&
-    parsedPayload.status !== 1
-  ) {
-    throw new Error("KSE-100 API returned unsuccessful status");
-  }
-
-  const rows = normalizeRows(parsedPayload.data);
+  const rawRows = await fetchPsxEodRows("KSE100");
+  const rows = normalizeRows(rawRows);
   if (rows.length === 0) {
     throw new Error("KSE-100 API returned empty timeseries");
   }

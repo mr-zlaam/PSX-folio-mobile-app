@@ -1,6 +1,12 @@
 import * as FileSystem from "expo-file-system/legacy";
 import { getCachedDpsMarketStatus } from "@/src/features/market/dps-market-status";
 import { shouldFetchLiveFromDelayedFeed } from "@/src/features/market/market-status";
+import {
+  fetchPsxEodRows,
+  fetchPsxIntradayRows,
+  ingestPsxHtml,
+  parseConstituentsFromHtml,
+} from "@/src/lib/psx-client";
 
 export type MarketEndpointType = "int" | "eod";
 type MarketSource = "live" | "cache" | "fallback";
@@ -94,7 +100,6 @@ type ConstituentsCacheStore = {
   byCode: Record<string, ConstituentsCacheEntry>;
 };
 
-const PSX_TIMESERIES_BASE_URL = "https://dps.psx.com.pk/timeseries";
 const PSX_INDICES_BASE_URL = "https://dps.psx.com.pk/indices";
 
 const MARKET_INDEX_DEFINITIONS: MarketIndexDefinition[] = [
@@ -155,8 +160,8 @@ const MARKET_CONSTITUENTS_CACHE_FILE_URI = FileSystem.documentDirectory
   : null;
 
 const INDEX_CONSTITUENT_ENDPOINT_CANDIDATES: Record<string, string[]> = {
-  KSE100: ["KSE100PR", "KSE100"],
-  ALLSHR: ["KSEALL", "ALLSHR"],
+  KSE100: ["KSE100", "KSE100PR"],
+  ALLSHR: ["KSE100", "KMIALLSHR"],
   KSE30: ["KSE30"],
   KMI30: ["KMI30"],
   MII30: ["MII30"],
@@ -691,6 +696,8 @@ async function fetchConstituentRowsFromApi(
   }
 
   const html = await response.text();
+  ingestPsxHtml(html);
+  parseConstituentsFromHtml(html);
   const parsedItems = parseConstituentRowsFromHtml(html);
   if (parsedItems.length === 0) {
     throw new Error(`Indices endpoint returned empty rows for ${endpointCode}`);
@@ -703,27 +710,11 @@ async function fetchTimeseriesRowsFromApi(
   code: string,
   endpointType: MarketEndpointType
 ): Promise<MarketTimeseriesRow[]> {
-  const endpointUrl = `${PSX_TIMESERIES_BASE_URL}/${endpointType}/${encodeURIComponent(code)}`;
-  const response = await fetch(endpointUrl, {
-    headers: { Accept: "application/json" },
-  });
-
-  if (!response.ok) {
-    throw new Error(
-      `Market endpoint failed for ${code} with status ${response.status}`
-    );
-  }
-
-  const payload = (await response.json()) as {
-    status?: unknown;
-    data?: unknown;
-  };
-
-  if (typeof payload.status === "number" && payload.status !== 1) {
-    throw new Error(`Market endpoint returned non-success status for ${code}`);
-  }
-
-  const rows = normalizeRows(payload.data);
+  const rawRows =
+    endpointType === "eod"
+      ? await fetchPsxEodRows(code)
+      : await fetchPsxIntradayRows(code);
+  const rows = normalizeRows(rawRows);
   if (rows.length === 0) {
     throw new Error(`Market endpoint returned empty rows for ${code}`);
   }
@@ -732,27 +723,8 @@ async function fetchTimeseriesRowsFromApi(
 }
 
 async function fetchEodRowsFromApi(code: string): Promise<MarketEodRow[]> {
-  const endpointUrl = `${PSX_TIMESERIES_BASE_URL}/eod/${encodeURIComponent(code)}`;
-  const response = await fetch(endpointUrl, {
-    headers: { Accept: "application/json" },
-  });
-
-  if (!response.ok) {
-    throw new Error(
-      `Market endpoint failed for ${code} with status ${response.status}`
-    );
-  }
-
-  const payload = (await response.json()) as {
-    status?: unknown;
-    data?: unknown;
-  };
-
-  if (typeof payload.status === "number" && payload.status !== 1) {
-    throw new Error(`Market endpoint returned non-success status for ${code}`);
-  }
-
-  const rows = normalizeEodRows(payload.data);
+  const rawRows = await fetchPsxEodRows(code);
+  const rows = normalizeEodRows(rawRows);
   if (rows.length === 0) {
     throw new Error(`Market endpoint returned empty rows for ${code}`);
   }

@@ -1063,7 +1063,7 @@ export default function PortfolioTabScreen() {
           </View>
 
           {isInitialLoading ? (
-            <View className="gap-3">
+            <View key="portfolio-loading" className="gap-3">
               <View className="rounded-2xl bg-brand-white p-4 shadow-md shadow-app-highlight/30 dark:shadow-none dark:border dark:border-app-highlightDark/30 dark:bg-brand-white/10">
                 <AppSkeletonBlock width="36%" height={12} borderRadius={7} />
                 <AppSkeletonBlock
@@ -1076,7 +1076,10 @@ export default function PortfolioTabScreen() {
               <AppListScreenSkeleton cardCount={4} />
             </View>
           ) : holdings.length === 0 ? (
-            <View className="rounded-2xl bg-brand-white p-4 shadow-md shadow-app-highlight/30 dark:shadow-none dark:border dark:border-app-highlightDark/25 dark:bg-brand-white/10">
+            <View
+              key="portfolio-empty"
+              className="rounded-2xl bg-brand-white p-4 shadow-md shadow-app-highlight/30 dark:shadow-none dark:border dark:border-app-highlightDark/25 dark:bg-brand-white/10"
+            >
               <Text className="text-base font-semibold text-app-text dark:text-app-textDark">
                 No holdings yet.
               </Text>
@@ -1085,7 +1088,7 @@ export default function PortfolioTabScreen() {
               </Text>
             </View>
           ) : groupingMode === "companies" ? (
-            <View className="gap-3">
+            <View key="portfolio-companies" className="gap-3">
               {holdings.map((holding) => (
                 <CompactHoldingCard
                   key={holding.symbol}
@@ -1098,7 +1101,7 @@ export default function PortfolioTabScreen() {
               ))}
             </View>
           ) : (
-            <View className="gap-3">
+            <View key="portfolio-sectors" className="gap-3">
               {sectorAggregates.map((sector) => (
                 <SectorCard
                   key={sector.sectorName}
