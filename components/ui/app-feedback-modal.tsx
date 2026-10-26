@@ -1,4 +1,3 @@
-import React from "react";
 import { Modal, Text, View } from "react-native";
 import AppButton from "@/components/ui/app-button";
 import RippleTouchableOpacity from "@/components/ui/ripple-touchable-opacity";

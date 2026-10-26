@@ -142,7 +142,13 @@ export default function TabsLayout() {
             <MaterialCommunityIcons
               name={getTabIconName(route.name)}
               size={18}
-              color={shouldHighlight ? activeTintColor : color}
+              color={
+                shouldHighlight
+                  ? activeTintColor
+                  : typeof color === "string"
+                    ? color
+                    : inactiveTintColor
+              }
               style={{ opacity: shouldHighlight ? 0.95 : 0.72 }}
             />
           );

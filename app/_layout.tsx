@@ -31,8 +31,6 @@ export default function RootLayout() {
       <BottomSheetModalProvider>
         <StatusBar
           style={isDarkMode ? "light" : "dark"}
-          backgroundColor={stackBackgroundColor}
-          translucent
         />
         <Stack
           screenOptions={{

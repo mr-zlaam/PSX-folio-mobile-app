@@ -1,7 +1,6 @@
 import { APP_COLORS } from "@/src/theme/colors";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useColorScheme } from "nativewind";
-import React from "react";
 import { TouchableOpacity } from "react-native";
 
 type AppBackIconButtonProps = {

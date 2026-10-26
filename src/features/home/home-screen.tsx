@@ -64,7 +64,7 @@ import { isInternetReachable } from "@/src/lib/network";
 import { useBackgroundSyncIndicator } from "@/src/lib/use-background-sync-indicator";
 import { APP_COLORS } from "@/src/theme/colors";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { useFocusEffect } from "@react-navigation/native";
+import { useFocusEffect } from "expo-router";
 
 import { useColorScheme } from "nativewind";
 import React from "react";

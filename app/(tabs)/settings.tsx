@@ -1,9 +1,8 @@
 import React from "react";
 import { useGuardedRouter } from "@/src/lib/navigation";
-import { useLocalSearchParams } from "expo-router";
+import { useFocusEffect, useLocalSearchParams } from "expo-router";
 import Constants from "expo-constants";
 import {
-  InteractionManager,
   Modal,
   RefreshControl,
   ScrollView,
@@ -16,7 +15,6 @@ import {
 
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { useColorScheme } from "nativewind";
-import { useFocusEffect } from "@react-navigation/native";
 import AppBackIconButton from "@/components/ui/app-back-icon-button";
 import AppButton from "@/components/ui/app-button";
 import AppFeedbackModal from "@/components/ui/app-feedback-modal";
@@ -181,9 +179,7 @@ export default function SettingsTabScreen() {
     return typeof rawOriginTab === "string" ? rawOriginTab.trim().toLowerCase() : "";
   }, [searchParams.originTab]);
   const shouldShowBackToMore = routeOriginTab === "more";
-  const pendingThemeTaskRef = React.useRef<ReturnType<
-    typeof InteractionManager.runAfterInteractions
-  > | null>(null);
+  const pendingThemeTaskRef = React.useRef<number | null>(null);
   const [themeSwitchValue, setThemeSwitchValue] = React.useState(
     currentTheme === "dark"
   );
@@ -229,8 +225,11 @@ export default function SettingsTabScreen() {
   const handleThemeChange = React.useCallback(
     (theme: AppTheme) => {
       setThemeSwitchValue(theme === "dark");
-      pendingThemeTaskRef.current?.cancel();
-      pendingThemeTaskRef.current = InteractionManager.runAfterInteractions(() => {
+      if (pendingThemeTaskRef.current !== null) {
+        cancelAnimationFrame(pendingThemeTaskRef.current);
+      }
+      pendingThemeTaskRef.current = requestAnimationFrame(() => {
+        pendingThemeTaskRef.current = null;
         setColorScheme(theme);
         void setThemePreference(theme).catch(() => {
           // Keep active theme change even if persistence fails.
@@ -246,7 +245,9 @@ export default function SettingsTabScreen() {
 
   React.useEffect(() => {
     return () => {
-      pendingThemeTaskRef.current?.cancel();
+      if (pendingThemeTaskRef.current !== null) {
+        cancelAnimationFrame(pendingThemeTaskRef.current);
+      }
     };
   }, []);
 

@@ -16,8 +16,7 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
-import { useFocusEffect } from "@react-navigation/native";
-import { useLocalSearchParams } from "expo-router";
+import { useFocusEffect, useLocalSearchParams } from "expo-router";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import ShariahChip from "@/components/ui/shariah-chip";
 import { useGuardedRouter } from "@/src/lib/navigation";
@@ -1127,7 +1126,7 @@ export default function StocksTabScreen() {
 
   const listFooter = React.useMemo(() => {
     if (filteredSymbols.length === 0) {
-      return null;
+      return undefined;
     }
 
     if (!hasMoreStocks) {

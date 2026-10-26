@@ -5,7 +5,6 @@ import {
   type PressableProps,
   type PressableStateCallbackType,
   type StyleProp,
-  type View,
   type ViewStyle,
 } from "react-native";
 
@@ -23,7 +22,10 @@ const DEFAULT_ANDROID_RIPPLE = {
   foreground: true,
 } as const;
 
-const RippleTouchableOpacity = React.forwardRef<View, RippleTouchableOpacityProps>(
+const RippleTouchableOpacity = React.forwardRef<
+  React.ComponentRef<typeof Pressable>,
+  RippleTouchableOpacityProps
+>(
   (
     {
       activeOpacity = DEFAULT_ACTIVE_OPACITY,
