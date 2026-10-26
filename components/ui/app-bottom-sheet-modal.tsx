@@ -118,7 +118,7 @@ function resolveSnapHeight(
   windowHeight: number
 ): DimensionValue {
   if (snapPoints && snapPoints.length > 0) {
-    const targetSnap = snapPoints[snapPoints.length - 1];
+    const targetSnap = snapPoints[0];
     if (typeof targetSnap === "number" && Number.isFinite(targetSnap)) {
       return Math.min(targetSnap, availableHeight);
     }
@@ -156,19 +156,32 @@ export const BottomSheetModal = React.forwardRef<
   const [visible, setVisible] = React.useState(false);
   const [keyboardHeight, setKeyboardHeight] = React.useState(0);
   const visibleRef = React.useRef(false);
+  const isClosingRef = React.useRef(false);
   const translateY = React.useRef(new Animated.Value(0)).current;
 
   React.useEffect(() => {
     const showSub1 = Keyboard.addListener("keyboardWillShow", (event) => {
+      if (!visibleRef.current || isClosingRef.current) {
+        return;
+      }
       setKeyboardHeight(Math.max(0, event.endCoordinates?.height ?? 0));
     });
     const showSub2 = Keyboard.addListener("keyboardDidShow", (event) => {
+      if (!visibleRef.current || isClosingRef.current) {
+        return;
+      }
       setKeyboardHeight(Math.max(0, event.endCoordinates?.height ?? 0));
     });
     const hideSub1 = Keyboard.addListener("keyboardWillHide", () => {
+      if (!visibleRef.current || isClosingRef.current) {
+        return;
+      }
       setKeyboardHeight(0);
     });
     const hideSub2 = Keyboard.addListener("keyboardDidHide", () => {
+      if (!visibleRef.current || isClosingRef.current) {
+        return;
+      }
       setKeyboardHeight(0);
     });
 
@@ -184,18 +197,19 @@ export const BottomSheetModal = React.forwardRef<
     if (!visibleRef.current) {
       return;
     }
+    isClosingRef.current = true;
     Keyboard.dismiss();
     visibleRef.current = false;
     setVisible(false);
-    translateY.setValue(0);
     onChange?.(-1);
     onDismiss?.();
-  }, [onChange, onDismiss, translateY]);
+  }, [onChange, onDismiss]);
 
   const animateClose = React.useCallback(() => {
-    if (!visibleRef.current) {
+    if (!visibleRef.current || isClosingRef.current) {
       return;
     }
+    isClosingRef.current = true;
     Keyboard.dismiss();
     Animated.timing(translateY, {
       toValue: Math.max(windowHeight, 600),
@@ -207,7 +221,9 @@ export const BottomSheetModal = React.forwardRef<
   }, [finalizeClose, translateY, windowHeight]);
 
   const handleOpen = React.useCallback(() => {
+    isClosingRef.current = false;
     visibleRef.current = true;
+    setKeyboardHeight(0);
     translateY.setValue(Math.min(windowHeight * 0.35, 260));
     setVisible(true);
     onChange?.(0);
@@ -227,10 +243,10 @@ export const BottomSheetModal = React.forwardRef<
         handleOpen();
       },
       dismiss: () => {
-        finalizeClose();
+        animateClose();
       },
       close: () => {
-        finalizeClose();
+        animateClose();
       },
       expand: () => {
         handleOpen();
@@ -240,7 +256,7 @@ export const BottomSheetModal = React.forwardRef<
       },
       snapToIndex: (nextIndex: number) => {
         if (nextIndex < 0) {
-          finalizeClose();
+          animateClose();
         } else {
           handleOpen();
         }
@@ -252,7 +268,7 @@ export const BottomSheetModal = React.forwardRef<
         finalizeClose();
       },
     }),
-    [finalizeClose, handleOpen]
+    [animateClose, finalizeClose, handleOpen]
   );
 
   const handlePanResponder = React.useMemo(
