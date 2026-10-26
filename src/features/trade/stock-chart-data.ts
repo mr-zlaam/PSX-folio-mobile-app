@@ -122,7 +122,7 @@ async function readRowsFromCache<T>(
     const rawSnapshot = await FileSystem.readAsStringAsync(cacheFileUri);
     const parsedSnapshot = JSON.parse(rawSnapshot) as Partial<CacheSnapshot<T>>;
     const rows = normalizeRows(parsedSnapshot.rows);
-    return rows.length > 0 ? rows : null;
+    return rows.length >= 6 ? rows : null;
   } catch {
     return null;
   }
@@ -253,9 +253,19 @@ function buildOneDayPoints(
       );
     });
 
-    if (sameDayRows.length > 0) {
+    if (sameDayRows.length >= 2) {
       return sameDayRows
         .slice()
+        .sort((firstRow, secondRow) => firstRow[0] - secondRow[0])
+        .map((row) => ({
+          timestamp: row[0] * 1000,
+          price: row[1],
+        }));
+    }
+
+    if (intradayRows.length >= 2) {
+      return intradayRows
+        .slice(0, 30)
         .sort((firstRow, secondRow) => firstRow[0] - secondRow[0])
         .map((row) => ({
           timestamp: row[0] * 1000,

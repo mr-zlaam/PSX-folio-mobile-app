@@ -44,7 +44,7 @@ import {
   BottomSheetBackdrop,
   BottomSheetModal,
   BottomSheetView,
-} from "@gorhom/bottom-sheet";
+} from "@/components/ui/app-bottom-sheet-modal";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 
 type TransactionEntryType = "buy" | "sell" | "dividend" | "deposit" | "bonus";

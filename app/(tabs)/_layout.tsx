@@ -183,21 +183,24 @@ export default function TabsLayout() {
         name="transactions"
         options={{
           title: "Trade",
-          href: null,
+          tabBarButton: () => null,
+          tabBarItemStyle: { display: "none" },
         }}
       />
       <Tabs.Screen
         name="stocks"
         options={{
           title: "Stocks",
-          href: null,
+          tabBarButton: () => null,
+          tabBarItemStyle: { display: "none" },
         }}
       />
       <Tabs.Screen
         name="settings"
         options={{
           title: "Settings",
-          href: null,
+          tabBarButton: () => null,
+          tabBarItemStyle: { display: "none" },
         }}
       />
       <Tabs.Screen

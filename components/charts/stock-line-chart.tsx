@@ -1,6 +1,6 @@
 import React from "react";
 import { LayoutChangeEvent, PanResponder, Text, View } from "react-native";
-import Svg, { Circle, Line, Path, Polyline } from "react-native-svg";
+import Svg, { Circle, Line, Path } from "react-native-svg";
 
 export type StockLineChartPoint = {
   timestamp: number;
@@ -72,6 +72,20 @@ function buildChartCoordinates(
 
 function clamp(value: number, minValue: number, maxValue: number): number {
   return Math.min(maxValue, Math.max(minValue, value));
+}
+
+function buildLinearPath(coordinates: ChartCoordinate[]): string {
+  if (coordinates.length === 0) {
+    return "";
+  }
+
+  let path = `M ${coordinates[0]!.x.toFixed(2)} ${coordinates[0]!.y.toFixed(2)}`;
+  for (let index = 1; index < coordinates.length; index += 1) {
+    const point = coordinates[index]!;
+    path += ` L ${point.x.toFixed(2)} ${point.y.toFixed(2)}`;
+  }
+
+  return path;
 }
 
 function buildCurvedPath(
@@ -241,19 +255,13 @@ export default function StockLineChart({
     ]
   );
 
-  const polylinePoints = React.useMemo(
-    () =>
-      chartCoordinates
-        .map((coordinate) => `${coordinate.x.toFixed(2)},${coordinate.y.toFixed(2)}`)
-        .join(" "),
+  const linearPrimaryPath = React.useMemo(
+    () => buildLinearPath(chartCoordinates),
     [chartCoordinates]
   );
 
-  const secondaryPolylinePoints = React.useMemo(
-    () =>
-      secondaryChartCoordinates
-        .map((coordinate) => `${coordinate.x.toFixed(2)},${coordinate.y.toFixed(2)}`)
-        .join(" "),
+  const linearSecondaryPath = React.useMemo(
+    () => buildLinearPath(secondaryChartCoordinates),
     [secondaryChartCoordinates]
   );
 
@@ -439,7 +447,7 @@ export default function StockLineChart({
 
   return (
     <View className="w-full" onLayout={handleLayout}>
-      {!hasEnoughPoints || chartWidth <= 0 || polylinePoints.length === 0 ? (
+      {!hasEnoughPoints || chartWidth <= 0 || linearPrimaryPath.length === 0 ? (
         <View
           style={{ height }}
           className="items-center justify-center rounded-2xl bg-text-light/5 dark:bg-brand-white/5"
@@ -457,48 +465,25 @@ export default function StockLineChart({
             className="relative"
           >
             <Svg width={chartWidth} height={height}>
-              {secondaryPolylinePoints.length > 0 && secondaryLineColor ? (
-                curved ? (
-                  <Path
-                    d={curvedSecondaryPath}
-                    fill="none"
-                    stroke={secondaryLineColor}
-                    strokeWidth="2.4"
-                    strokeLinejoin="round"
-                    strokeLinecap="round"
-                    strokeOpacity="0.95"
-                  />
-                ) : (
-                  <Polyline
-                    points={secondaryPolylinePoints}
-                    fill="none"
-                    stroke={secondaryLineColor}
-                    strokeWidth="2.4"
-                    strokeLinejoin="round"
-                    strokeLinecap="round"
-                    strokeOpacity="0.95"
-                  />
-                )
-              ) : null}
-              {curved ? (
+              {linearSecondaryPath.length > 0 && secondaryLineColor ? (
                 <Path
-                  d={curvedPrimaryPath}
+                  d={curved ? curvedSecondaryPath : linearSecondaryPath}
                   fill="none"
-                  stroke={lineColor}
-                  strokeWidth="2.5"
+                  stroke={secondaryLineColor}
+                  strokeWidth={2.4}
                   strokeLinejoin="round"
                   strokeLinecap="round"
+                  strokeOpacity={0.95}
                 />
-              ) : (
-                <Polyline
-                  points={polylinePoints}
-                  fill="none"
-                  stroke={lineColor}
-                  strokeWidth="2.5"
-                  strokeLinejoin="round"
-                  strokeLinecap="round"
-                />
-              )}
+              ) : null}
+              <Path
+                d={curved ? curvedPrimaryPath : linearPrimaryPath}
+                fill="none"
+                stroke={lineColor}
+                strokeWidth={2.5}
+                strokeLinejoin="round"
+                strokeLinecap="round"
+              />
               {interactive && selectedPoint ? (
                 <>
                   {showVerticalGuide ? (

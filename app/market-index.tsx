@@ -42,7 +42,7 @@ import {
   BottomSheetBackdrop,
   BottomSheetFlatList,
   BottomSheetModal,
-} from "@gorhom/bottom-sheet";
+} from "@/components/ui/app-bottom-sheet-modal";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 
 const MARKET_DETAIL_REFRESH_INTERVAL_MS = 5 * 60 * 1000;

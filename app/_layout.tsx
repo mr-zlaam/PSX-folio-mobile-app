@@ -2,7 +2,7 @@ import "@/src/lib/patch-touchable-ripple";
 import "@/src/lib/warm-cache";
 import React from "react";
 import { Stack } from "expo-router";
-import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
+import { BottomSheetModalProvider } from "@/components/ui/app-bottom-sheet-modal";
 import { StatusBar } from "expo-status-bar";
 import * as SystemUI from "expo-system-ui";
 import { GestureHandlerRootView } from "react-native-gesture-handler";

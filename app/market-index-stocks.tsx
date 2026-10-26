@@ -30,7 +30,7 @@ import {
   BottomSheetBackdrop,
   BottomSheetModal,
   BottomSheetView,
-} from "@gorhom/bottom-sheet";
+} from "@/components/ui/app-bottom-sheet-modal";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
 const MARKET_CONSTITUENTS_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
