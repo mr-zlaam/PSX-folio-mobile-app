@@ -1,10 +1,16 @@
-import * as FileSystem from "expo-file-system/legacy";
 import { getCachedDpsMarketStatus } from "@/src/features/market/dps-market-status";
 import { shouldFetchLiveFromDelayedFeed } from "@/src/features/market/market-status";
 import {
-  fetchPsxEodRows,
-  fetchPsxIntradayRows,
-} from "@/src/lib/psx-client";
+  getCachedEodRows,
+  getCachedIntradayRows,
+  getLatestEodRows,
+  getLatestIntradayRows,
+  getMemoryEodRows,
+  getMemoryIntradayRows,
+  resetTimeseriesStoreForTests,
+  type EodRow,
+  type IntradayRow,
+} from "@/src/features/trade/psx-timeseries-store";
 
 export type StockChartRange = "1D" | "1M" | "6M" | "YTD" | "1Y" | "3Y" | "5Y";
 
@@ -20,260 +26,10 @@ export type StockChartSeries = {
   source: "live" | "cache" | "fallback";
 };
 
-type IntradayRow = [number, number, number];
-type EodRow = [number, number, number, number];
-
-const CHART_CACHE_VERSION = 2;
-const MEMORY_ROWS_TTL_MS = 5 * 60 * 1000;
 const FRESH_LIVE_ROWS_TTL_MS = 60 * 1000;
 
-type MemoryCacheEntry<T> = {
-  rows: T[];
-  updatedAt: number;
-  source: "live" | "cache";
-};
-
-const intradayRowsMemoryCache = new Map<string, MemoryCacheEntry<IntradayRow>>();
-const eodRowsMemoryCache = new Map<string, MemoryCacheEntry<EodRow>>();
-
 export function resetStockChartMemoryCacheForTests(): void {
-  intradayRowsMemoryCache.clear();
-  eodRowsMemoryCache.clear();
-}
-
-function getValidMemoryEntry<T>(
-  cache: Map<string, MemoryCacheEntry<T>>,
-  normalizedSymbol: string
-): MemoryCacheEntry<T> | null {
-  const entry = cache.get(normalizedSymbol);
-  if (!entry) {
-    return null;
-  }
-  if (Date.now() - entry.updatedAt > MEMORY_ROWS_TTL_MS) {
-    cache.delete(normalizedSymbol);
-    return null;
-  }
-  return entry;
-}
-
-function setMemoryEntry<T>(
-  cache: Map<string, MemoryCacheEntry<T>>,
-  normalizedSymbol: string,
-  rows: T[],
-  source: "live" | "cache"
-): void {
-  if (rows.length === 0) {
-    return;
-  }
-  const existing = getValidMemoryEntry(cache, normalizedSymbol);
-  if (source === "cache" && existing && existing.source === "live") {
-    return;
-  }
-  cache.set(normalizedSymbol, {
-    rows,
-    updatedAt: Date.now(),
-    source,
-  });
-}
-
-type CacheSnapshot<T> = {
-  cacheVersion?: number;
-  updatedAt: string;
-  rows: T[];
-};
-
-function getIntradayCacheFileUri(symbol: string): string | null {
-  if (!FileSystem.documentDirectory) {
-    return null;
-  }
-
-  const normalizedSymbol = symbol.trim().toUpperCase();
-  if (normalizedSymbol.length === 0) {
-    return null;
-  }
-
-  return `${FileSystem.documentDirectory}psx-chart-int-${normalizedSymbol}.json`;
-}
-
-function getEodCacheFileUri(symbol: string): string | null {
-  if (!FileSystem.documentDirectory) {
-    return null;
-  }
-
-  const normalizedSymbol = symbol.trim().toUpperCase();
-  if (normalizedSymbol.length === 0) {
-    return null;
-  }
-
-  return `${FileSystem.documentDirectory}psx-chart-eod-${normalizedSymbol}.json`;
-}
-
-function isIntradayRow(row: unknown): row is IntradayRow {
-  if (!Array.isArray(row) || row.length < 3) {
-    return false;
-  }
-
-  const [timestamp, price, volume] = row;
-  return (
-    typeof timestamp === "number" &&
-    Number.isFinite(timestamp) &&
-    typeof price === "number" &&
-    Number.isFinite(price) &&
-    typeof volume === "number" &&
-    Number.isFinite(volume)
-  );
-}
-
-function isEodRow(row: unknown): row is EodRow {
-  if (!Array.isArray(row) || row.length < 4) {
-    return false;
-  }
-
-  const [timestamp, closePrice, volume, openPrice] = row;
-  return (
-    typeof timestamp === "number" &&
-    Number.isFinite(timestamp) &&
-    typeof closePrice === "number" &&
-    Number.isFinite(closePrice) &&
-    typeof volume === "number" &&
-    Number.isFinite(volume) &&
-    typeof openPrice === "number" &&
-    Number.isFinite(openPrice)
-  );
-}
-
-function normalizeIntradayRows(rows: unknown): IntradayRow[] {
-  if (!Array.isArray(rows)) {
-    return [];
-  }
-
-  return rows
-    .filter(isIntradayRow)
-    .map((row) => [row[0], row[1], row[2]] as IntradayRow)
-    .sort((firstRow, secondRow) => secondRow[0] - firstRow[0]);
-}
-
-function normalizeEodRows(rows: unknown): EodRow[] {
-  if (!Array.isArray(rows)) {
-    return [];
-  }
-
-  return rows
-    .filter(isEodRow)
-    .map((row) => [row[0], row[1], row[2], row[3]] as EodRow)
-    .sort((firstRow, secondRow) => secondRow[0] - firstRow[0]);
-}
-
-async function readRowsFromCache<T>(
-  cacheFileUri: string | null,
-  normalizeRows: (rows: unknown) => T[]
-): Promise<T[] | null> {
-  if (!cacheFileUri) {
-    return null;
-  }
-
-  try {
-    const rawSnapshot = await FileSystem.readAsStringAsync(cacheFileUri);
-    const parsedSnapshot = JSON.parse(rawSnapshot) as Partial<CacheSnapshot<T>>;
-    if (parsedSnapshot.cacheVersion !== CHART_CACHE_VERSION) {
-      return null;
-    }
-    const rows = normalizeRows(parsedSnapshot.rows);
-    return rows.length >= 6 ? rows : null;
-  } catch {
-    return null;
-  }
-}
-
-async function writeRowsToCache<T>(
-  cacheFileUri: string | null,
-  rows: T[]
-): Promise<void> {
-  if (!cacheFileUri || rows.length === 0) {
-    return;
-  }
-
-  const snapshot: CacheSnapshot<T> = {
-    cacheVersion: CHART_CACHE_VERSION,
-    updatedAt: new Date().toISOString(),
-    rows,
-  };
-
-  try {
-    await FileSystem.writeAsStringAsync(cacheFileUri, JSON.stringify(snapshot));
-  } catch {
-    // Ignore chart cache write failures to keep runtime flow resilient.
-  }
-}
-
-async function getCachedIntradayRows(symbol: string): Promise<IntradayRow[]> {
-  const normalizedSymbol = symbol.trim().toUpperCase();
-  if (normalizedSymbol.length === 0) {
-    return [];
-  }
-
-  const memoryEntry = getValidMemoryEntry(intradayRowsMemoryCache, normalizedSymbol);
-  if (memoryEntry) {
-    return memoryEntry.rows;
-  }
-
-  const rows = await readRowsFromCache(
-    getIntradayCacheFileUri(normalizedSymbol),
-    normalizeIntradayRows
-  );
-  if (rows && rows.length > 0) {
-    setMemoryEntry(intradayRowsMemoryCache, normalizedSymbol, rows, "cache");
-    return rows;
-  }
-  return [];
-}
-
-async function getCachedEodRows(symbol: string): Promise<EodRow[]> {
-  const normalizedSymbol = symbol.trim().toUpperCase();
-  if (normalizedSymbol.length === 0) {
-    return [];
-  }
-
-  const memoryEntry = getValidMemoryEntry(eodRowsMemoryCache, normalizedSymbol);
-  if (memoryEntry) {
-    return memoryEntry.rows;
-  }
-
-  const rows = await readRowsFromCache(
-    getEodCacheFileUri(normalizedSymbol),
-    normalizeEodRows
-  );
-  if (rows && rows.length > 0) {
-    setMemoryEntry(eodRowsMemoryCache, normalizedSymbol, rows, "cache");
-    return rows;
-  }
-  return [];
-}
-
-async function getLatestIntradayRows(symbol: string): Promise<IntradayRow[]> {
-  const normalizedSymbol = symbol.trim().toUpperCase();
-  const payloadRows = await fetchPsxIntradayRows(normalizedSymbol);
-  const rows = normalizeIntradayRows(payloadRows);
-  if (rows.length === 0) {
-    throw new Error(`Intraday API returned empty rows for ${normalizedSymbol}`);
-  }
-
-  setMemoryEntry(intradayRowsMemoryCache, normalizedSymbol, rows, "live");
-  await writeRowsToCache(getIntradayCacheFileUri(normalizedSymbol), rows);
-  return rows;
-}
-
-async function getLatestEodRows(symbol: string): Promise<EodRow[]> {
-  const normalizedSymbol = symbol.trim().toUpperCase();
-  const payloadRows = await fetchPsxEodRows(normalizedSymbol);
-  const rows = normalizeEodRows(payloadRows);
-  if (rows.length === 0) {
-    throw new Error(`EOD API returned empty rows for ${normalizedSymbol}`);
-  }
-
-  setMemoryEntry(eodRowsMemoryCache, normalizedSymbol, rows, "live");
-  await writeRowsToCache(getEodCacheFileUri(normalizedSymbol), rows);
-  return rows;
+  resetTimeseriesStoreForTests();
 }
 
 async function shouldUseCachedChartSeries(options: {
@@ -466,11 +222,8 @@ export function getMemoryCachedStockChartSeries(
     return null;
   }
 
-  const intradayEntry = getValidMemoryEntry(
-    intradayRowsMemoryCache,
-    normalizedSymbol
-  );
-  const eodEntry = getValidMemoryEntry(eodRowsMemoryCache, normalizedSymbol);
+  const intradayEntry = getMemoryIntradayRows(normalizedSymbol);
+  const eodEntry = getMemoryEodRows(normalizedSymbol);
 
   if (range === "1D") {
     if (!intradayEntry && !eodEntry) {
@@ -499,8 +252,8 @@ export async function getCachedStockChartSeries(
   range: StockChartRange
 ): Promise<StockChartSeries> {
   const [cachedIntradayRows, cachedEodRows] = await Promise.all([
-    getCachedIntradayRows(symbol),
-    getCachedEodRows(symbol),
+    getCachedIntradayRows(symbol, 6),
+    getCachedEodRows(symbol, 6),
   ]);
 
   const series = buildSeriesFromRows(range, cachedIntradayRows, cachedEodRows, "cache");
@@ -518,11 +271,8 @@ export async function getLatestStockChartSeries(
   const forceLive = options?.forceLive === true;
 
   if (!forceLive && normalizedSymbol.length > 0) {
-    const intradayEntry = getValidMemoryEntry(
-      intradayRowsMemoryCache,
-      normalizedSymbol
-    );
-    const eodEntry = getValidMemoryEntry(eodRowsMemoryCache, normalizedSymbol);
+    const intradayEntry = getMemoryIntradayRows(normalizedSymbol);
+    const eodEntry = getMemoryEodRows(normalizedSymbol);
     const now = Date.now();
     const isFreshIntraday =
       intradayEntry !== null &&
@@ -530,7 +280,6 @@ export async function getLatestStockChartSeries(
       now - intradayEntry.updatedAt < FRESH_LIVE_ROWS_TTL_MS;
     const isFreshEod =
       eodEntry !== null &&
-      eodEntry.source === "live" &&
       now - eodEntry.updatedAt < FRESH_LIVE_ROWS_TTL_MS;
 
     if (range === "1D" ? isFreshIntraday : isFreshEod) {
@@ -538,7 +287,7 @@ export async function getLatestStockChartSeries(
         range,
         intradayEntry?.rows ?? [],
         eodEntry?.rows ?? [],
-        "live"
+        eodEntry?.source ?? intradayEntry?.source ?? "live"
       );
       if (freshSeries.points.length >= 2) {
         return freshSeries;
@@ -560,8 +309,8 @@ export async function getLatestStockChartSeries(
   try {
     if (range === "1D") {
       const [latestIntradayRows, latestEodRows] = await Promise.all([
-        getLatestIntradayRows(symbol).catch(() => []),
-        getLatestEodRows(symbol).catch(() => []),
+        getLatestIntradayRows(normalizedSymbol, { forceLive }).catch(() => []),
+        getLatestEodRows(normalizedSymbol, { forceLive, minRows: 6 }).catch(() => []),
       ]);
 
       const series = buildSeriesFromRows(range, latestIntradayRows, latestEodRows, "live");
@@ -569,11 +318,12 @@ export async function getLatestStockChartSeries(
         return series;
       }
     } else {
-      const latestEodRows = await getLatestEodRows(symbol);
+      const latestEodRows = await getLatestEodRows(normalizedSymbol, {
+        forceLive,
+        minRows: 6,
+      });
       const intradayEntry =
-        normalizedSymbol.length > 0
-          ? getValidMemoryEntry(intradayRowsMemoryCache, normalizedSymbol)
-          : null;
+        normalizedSymbol.length > 0 ? getMemoryIntradayRows(normalizedSymbol) : null;
       const hasFreshIntraday =
         intradayEntry !== null &&
         intradayEntry.source === "live" &&

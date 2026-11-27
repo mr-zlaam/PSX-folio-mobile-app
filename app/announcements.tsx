@@ -194,7 +194,7 @@ export default function AnnouncementsScreen() {
   );
 
   const loadAnnouncements = React.useCallback(
-    async (showLoader = false) => {
+    async (showLoader = false, forceLive = false) => {
       const requestId = loadRequestIdRef.current + 1;
       loadRequestIdRef.current = requestId;
 
@@ -217,7 +217,9 @@ export default function AnnouncementsScreen() {
           setSnapshot(buildEmptySnapshot(selectedSourceKey));
         }
 
-        const latestSnapshot = await getLatestPsxAnnouncements(selectedSourceKey);
+        const latestSnapshot = await getLatestPsxAnnouncements(selectedSourceKey, {
+          forceLive,
+        });
         if (loadRequestIdRef.current !== requestId) {
           return;
         }
@@ -236,7 +238,7 @@ export default function AnnouncementsScreen() {
   const handleRefresh = React.useCallback(async () => {
     setIsRefreshing(true);
     try {
-      await loadAnnouncements();
+      await loadAnnouncements(false, true);
     } finally {
       setIsRefreshing(false);
     }

@@ -62,7 +62,6 @@ import {
 } from "@/src/lib/app-preferences";
 import { calculateBrokerFeeAmount } from "@/src/lib/broker-fee";
 import { useGuardedRouter } from "@/src/lib/navigation";
-import { isInternetReachable } from "@/src/lib/network";
 import { useBackgroundSyncIndicator } from "@/src/lib/use-background-sync-indicator";
 import { useDeferredFocusEffect } from "@/src/lib/use-deferred-focus-effect";
 import { APP_COLORS } from "@/src/theme/colors";
@@ -466,7 +465,7 @@ export default function HomeScreen() {
   );
 
   const refreshHomeSnapshot = React.useCallback(
-    async (preferCachedFirst = true) => {
+    async (preferCachedFirst = true, forceLive = false) => {
       const requestId = homeRefreshRequestIdRef.current + 1;
       homeRefreshRequestIdRef.current = requestId;
 
@@ -550,8 +549,8 @@ export default function HomeScreen() {
         }
 
         const [latestMarketDetail, latestDpsStatus] = await Promise.all([
-          getLatestMarketIndexDetail("KSE100"),
-          getLatestDpsMarketStatus(),
+          getLatestMarketIndexDetail("KSE100", { forceLive }),
+          getLatestDpsMarketStatus({ forceLive }),
         ]);
         if (requestId !== homeRefreshRequestIdRef.current) {
           return;
@@ -575,6 +574,7 @@ export default function HomeScreen() {
                 setStreamProgress(null);
                 resolve(holdings);
               },
+              { forceLive },
             );
           },
         );
@@ -629,8 +629,7 @@ export default function HomeScreen() {
   const handlePullToRefresh = React.useCallback(async () => {
     setIsRefreshing(true);
     try {
-      const isOnline = await isInternetReachable();
-      if (!isOnline) {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
         showNotice(
           "You're Offline",
           "No internet connection detected. Connect to the internet and pull to refresh again.",
@@ -638,7 +637,7 @@ export default function HomeScreen() {
         );
         return;
       }
-      await refreshHomeSnapshot(false);
+      await refreshHomeSnapshot(false, true);
     } finally {
       setIsRefreshing(false);
     }

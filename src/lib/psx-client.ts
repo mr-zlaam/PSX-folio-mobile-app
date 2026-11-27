@@ -1,7 +1,8 @@
+import { recordNetworkMetric, resetNetworkMetrics } from "@/src/lib/network-metrics";
+
 const PSX_BASE_URL = "https://dps.psx.com.pk";
 const PSX_HOME_URL = `${PSX_BASE_URL}/`;
 const PSX_SECTOR_SUMMARY_URL = `${PSX_BASE_URL}/sector-summary`;
-const PSX_MARKET_WATCH_URL = `${PSX_BASE_URL}/market-watch`;
 const PSX_SYMBOLS_URL = `${PSX_BASE_URL}/symbols`;
 const PSX_INTRADAY_BASE_URL = `${PSX_BASE_URL}/timeseries/int`;
 const PSX_EOD_BASE_URL = `${PSX_BASE_URL}/timeseries/eod`;
@@ -21,7 +22,10 @@ const SESSION_TTL_MS = 30 * 60 * 1000;
 const PSX_SESSION_STORAGE_KEY = "psx-req-id-session-v1";
 const CONSTITUENT_CACHE_TTL_MS = 60 * 1000;
 const JSON_API_CIRCUIT_BREAKER_MS = 60 * 1000;
-const RECENT_JSON_CACHE_TTL_MS = 20 * 1000;
+const RECENT_JSON_CACHE_TTL_MS = 30 * 1000;
+const RECENT_HTML_CACHE_TTL_MS = 30 * 1000;
+const RECENT_POST_CACHE_TTL_MS = 30 * 1000;
+const MAX_CONCURRENT_PSX_REQUESTS = 4;
 
 export type PsxRawIntradayRow = [number, number, number];
 export type PsxRawEodRow = [number, number, number, number];
@@ -49,47 +53,6 @@ export type ParsedConstituentQuoteItem = {
   asOfEpochSec: number;
 };
 
-const PSX_SECTOR_CODE_MAP: Record<string, string> = {
-  "0801": "CLOSE-END MUTUAL FUND",
-  "0802": "MODARABAS",
-  "0803": "LEASING COMPANIES",
-  "0804": "INV. BANKS / INV. COS. / SECURITIES COS.",
-  "0805": "COMMERCIAL BANKS",
-  "0806": "INSURANCE",
-  "0807": "TEXTILE SPINNING",
-  "0808": "TEXTILE WEAVING",
-  "0809": "TEXTILE COMPOSITE",
-  "0810": "WOOLLEN",
-  "0811": "SYNTHETIC & RAYON",
-  "0812": "JUTE",
-  "0813": "SUGAR & ALLIED INDUSTRIES",
-  "0814": "CEMENT",
-  "0815": "TOBACCO",
-  "0816": "REFINERY",
-  "0817": "POWER GENERATION & DISTRIBUTION",
-  "0818": "OIL & GAS MARKETING COMPANIES",
-  "0819": "OIL & GAS EXPLORATION COMPANIES",
-  "0820": "ENGINEERING",
-  "0821": "AUTOMOBILE ASSEMBLER",
-  "0822": "AUTOMOBILE PARTS & ACCESSORIES",
-  "0823": "CABLE & ELECTRICAL GOODS",
-  "0824": "TRANSPORT",
-  "0825": "TECHNOLOGY & COMMUNICATION",
-  "0826": "FERTILIZER",
-  "0827": "PHARMACEUTICALS",
-  "0828": "CHEMICAL",
-  "0829": "PAPER, BOARD & PACKAGING",
-  "0830": "VANASPATI & ALLIED INDUSTRIES",
-  "0831": "LEATHER & TANNERIES",
-  "0832": "FOOD & PERSONAL CARE PRODUCTS",
-  "0833": "GLASS & CERAMICS",
-  "0834": "MISCELLANEOUS",
-  "0835": "BONDS",
-  "0836": "EXCHANGE TRADED FUNDS",
-  "0837": "REAL ESTATE INVESTMENT TRUST",
-  "0838": "PROPERTY",
-};
-
 let cachedReqId: string | null = null;
 let cachedSessionAt = 0;
 let hasHydratedPersistedSession = false;
@@ -97,6 +60,31 @@ let inFlightSessionPromise: Promise<string | null> | null = null;
 const jsonEndpointUnavailableUntilByKey = new Map<string, number>();
 const inFlightJsonRequests = new Map<string, Promise<unknown>>();
 const recentJsonResponses = new Map<string, { at: number; data: unknown }>();
+const inFlightHtmlRequests = new Map<string, Promise<string>>();
+const recentHtmlResponses = new Map<string, { at: number; html: string }>();
+const inFlightPostRequests = new Map<string, Promise<string>>();
+const recentPostResponses = new Map<string, { at: number; text: string }>();
+let psxActiveRequests = 0;
+const psxPendingQueue: (() => void)[] = [];
+
+async function runWithPsxConcurrencyLimit<T>(task: () => Promise<T>): Promise<T> {
+  if (psxActiveRequests >= MAX_CONCURRENT_PSX_REQUESTS) {
+    await new Promise<void>((resolve) => {
+      psxPendingQueue.push(resolve);
+    });
+  }
+
+  psxActiveRequests += 1;
+  try {
+    return await task();
+  } finally {
+    psxActiveRequests = Math.max(0, psxActiveRequests - 1);
+    const nextResolve = psxPendingQueue.shift();
+    if (nextResolve) {
+      nextResolve();
+    }
+  }
+}
 
 async function readPersistedReqId(): Promise<{
   reqId: string;
@@ -157,9 +145,18 @@ export function resetPsxClientStateForTests(): void {
   jsonEndpointUnavailableUntilByKey.clear();
   inFlightJsonRequests.clear();
   recentJsonResponses.clear();
+  inFlightHtmlRequests.clear();
+  recentHtmlResponses.clear();
+  inFlightPostRequests.clear();
+  recentPostResponses.clear();
   cachedConstituentQuotes.clear();
   cachedConstituentsAt = 0;
   inFlightConstituentsPromise = null;
+  psxActiveRequests = 0;
+  while (psxPendingQueue.length > 0) {
+    psxPendingQueue.shift()?.();
+  }
+  resetNetworkMetrics();
 }
 
 function getEndpointCircuitKey(url: string): string {
@@ -239,43 +236,6 @@ function parseSymbolFromCell(cellHtml: string): string {
   return (text.split(" ")[0] ?? "").trim().toUpperCase();
 }
 
-function parseCompanyNameFromSymbolCell(cellHtml: string): string | null {
-  const tippyMatch =
-    cellHtml.match(/data-tippy\s*=\s*["']([^"']+)["']/i) ??
-    cellHtml.match(/data-title\s*=\s*["']([^"']+)["']/i) ??
-    cellHtml.match(/title\s*=\s*["']([^"']+)["']/i);
-  if (tippyMatch?.[1]) {
-    const cleaned = normalizeText(tippyMatch[1]);
-    if (cleaned.length > 0) {
-      return cleaned;
-    }
-  }
-
-  return null;
-}
-
-function resolveSectorName(
-  rawSector: string,
-  dynamicSectorMap?: Map<string, string>
-): string {
-  const cleaned = normalizeText(rawSector).toUpperCase();
-  if (cleaned.length === 0) {
-    return "EQUITY";
-  }
-
-  const fromDynamic = dynamicSectorMap?.get(cleaned);
-  if (fromDynamic && fromDynamic.length > 0) {
-    return fromDynamic;
-  }
-
-  const fromStatic = PSX_SECTOR_CODE_MAP[cleaned];
-  if (fromStatic) {
-    return fromStatic;
-  }
-
-  return cleaned;
-}
-
 export async function fetchWithTimeout(
   url: string,
   init?: RequestInit,
@@ -294,6 +254,14 @@ export async function fetchWithTimeout(
   } finally {
     clearTimeout(timeoutId);
   }
+}
+
+async function fetchPsxWithTimeout(
+  url: string,
+  init?: RequestInit,
+  timeoutMs = DEFAULT_TIMEOUT_MS
+): Promise<Response> {
+  return runWithPsxConcurrencyLimit(() => fetchWithTimeout(url, init, timeoutMs));
 }
 
 export function ingestPsxHtml(html: string): string | null {
@@ -320,24 +288,52 @@ export function ingestPsxHtml(html: string): string | null {
 }
 
 async function fetchSessionTokenFromPage(url: string): Promise<string | null> {
+  const startedAt = performance.now();
   try {
-    const response = await fetchWithTimeout(url, {
+    const response = await fetchPsxWithTimeout(url, {
       headers: {
         ...PSX_BROWSER_HEADERS,
         Accept: "text/html",
       },
     });
     if (!response.ok) {
+      recordNetworkMetric({
+        url,
+        method: "GET",
+        durationMs: performance.now() - startedAt,
+        status: response.status,
+        ok: false,
+        cacheHit: false,
+        deduped: false,
+      });
       return null;
     }
 
     const html = await response.text();
+    recordNetworkMetric({
+      url,
+      method: "GET",
+      durationMs: performance.now() - startedAt,
+      status: response.status,
+      ok: true,
+      cacheHit: false,
+      deduped: false,
+    });
     const previousToken = cachedReqId;
     const token = ingestPsxHtml(html);
     return token && (token !== previousToken || cachedSessionAt > 0)
       ? token
       : null;
   } catch {
+    recordNetworkMetric({
+      url,
+      method: "GET",
+      durationMs: performance.now() - startedAt,
+      status: null,
+      ok: false,
+      cacheHit: false,
+      deduped: false,
+    });
     return null;
   }
 }
@@ -352,26 +348,26 @@ async function ensurePsxSession(forceRefresh = false): Promise<string | null> {
     return cachedReqId;
   }
 
-  if (!forceRefresh && !hasHydratedPersistedSession) {
-    hasHydratedPersistedSession = true;
-    const persisted = await readPersistedReqId();
-    if (
-      persisted &&
-      Date.now() - persisted.sessionAt < SESSION_TTL_MS &&
-      !cachedReqId
-    ) {
-      cachedReqId = persisted.reqId;
-      cachedSessionAt = persisted.sessionAt;
-      return cachedReqId;
-    }
-  }
-
   if (inFlightSessionPromise) {
     return inFlightSessionPromise;
   }
 
   inFlightSessionPromise = (async () => {
     try {
+      if (!forceRefresh && !hasHydratedPersistedSession) {
+        hasHydratedPersistedSession = true;
+        const persisted = await readPersistedReqId();
+        if (
+          persisted &&
+          Date.now() - persisted.sessionAt < SESSION_TTL_MS &&
+          !cachedReqId
+        ) {
+          cachedReqId = persisted.reqId;
+          cachedSessionAt = persisted.sessionAt;
+          return cachedReqId;
+        }
+      }
+
       const fromSectorSummary = await fetchSessionTokenFromPage(
         PSX_SECTOR_SUMMARY_URL
       );
@@ -393,23 +389,66 @@ export async function warmPsxSession(): Promise<string | null> {
   return ensurePsxSession(false);
 }
 
+export type PsxJsonRequestOptions = {
+  timeoutMs?: number;
+  forceLive?: boolean;
+};
+
+export type PsxHtmlRequestOptions = {
+  timeoutMs?: number;
+  forceLive?: boolean;
+  cacheTtlMs?: number;
+};
+
 export async function psxFetchJson<T>(
   url: string,
-  timeoutMs = PSX_JSON_TIMEOUT_MS
+  timeoutMsOrOptions: number | PsxJsonRequestOptions = PSX_JSON_TIMEOUT_MS
 ): Promise<T> {
-  const recentEntry = recentJsonResponses.get(url);
-  if (recentEntry && Date.now() - recentEntry.at < RECENT_JSON_CACHE_TTL_MS) {
-    return recentEntry.data as T;
+  const timeoutMs =
+    typeof timeoutMsOrOptions === "number"
+      ? timeoutMsOrOptions
+      : (timeoutMsOrOptions.timeoutMs ?? PSX_JSON_TIMEOUT_MS);
+  const forceLive =
+    typeof timeoutMsOrOptions === "object" && timeoutMsOrOptions.forceLive === true;
+
+  if (!forceLive) {
+    const recentEntry = recentJsonResponses.get(url);
+    if (recentEntry && Date.now() - recentEntry.at < RECENT_JSON_CACHE_TTL_MS) {
+      recordNetworkMetric({
+        url,
+        method: "GET",
+        durationMs: 0,
+        status: 200,
+        ok: true,
+        cacheHit: true,
+        deduped: false,
+      });
+      return recentEntry.data as T;
+    }
   }
 
   const circuitKey = getEndpointCircuitKey(url);
-  const unavailableUntil = jsonEndpointUnavailableUntilByKey.get(circuitKey) ?? 0;
-  if (Date.now() < unavailableUntil) {
-    throw new Error(`PSX JSON endpoint circuit-broken: ${url}`);
+  if (forceLive) {
+    jsonEndpointUnavailableUntilByKey.delete(circuitKey);
+  } else {
+    const unavailableUntil = jsonEndpointUnavailableUntilByKey.get(circuitKey) ?? 0;
+    if (Date.now() < unavailableUntil) {
+      throw new Error(`PSX JSON endpoint circuit-broken: ${url}`);
+    }
   }
 
-  const existingInFlight = inFlightJsonRequests.get(url);
+  const inFlightKey = forceLive ? `${url}::forceLive` : url;
+  const existingInFlight = inFlightJsonRequests.get(inFlightKey);
   if (existingInFlight) {
+    recordNetworkMetric({
+      url,
+      method: "GET",
+      durationMs: 0,
+      status: 200,
+      ok: true,
+      cacheHit: false,
+      deduped: true,
+    });
     return existingInFlight as Promise<T>;
   }
 
@@ -423,25 +462,51 @@ export async function psxFetchJson<T>(
       "X-Req-Id": reqId,
     };
 
-    const response = await fetchWithTimeout(
-      url,
-      {
-        headers,
-      },
-      timeoutMs
-    );
+    const startedAt = performance.now();
+    try {
+      const response = await fetchPsxWithTimeout(
+        url,
+        {
+          headers,
+        },
+        timeoutMs
+      );
 
-    const text = await response.text();
-    const trimmed = text.trim();
-    if (response.ok && (trimmed.startsWith("{") || trimmed.startsWith("["))) {
-      return {
-        ok: true,
-        data: JSON.parse(trimmed) as T,
-      };
+      const text = await response.text();
+      const trimmed = text.trim();
+      const isValidJson =
+        response.ok && (trimmed.startsWith("{") || trimmed.startsWith("["));
+      recordNetworkMetric({
+        url,
+        method: "GET",
+        durationMs: performance.now() - startedAt,
+        status: response.status,
+        ok: isValidJson,
+        cacheHit: false,
+        deduped: false,
+      });
+
+      if (isValidJson) {
+        return {
+          ok: true,
+          data: JSON.parse(trimmed) as T,
+        };
+      }
+
+      ingestPsxHtml(trimmed);
+      return { ok: false };
+    } catch (error) {
+      recordNetworkMetric({
+        url,
+        method: "GET",
+        durationMs: performance.now() - startedAt,
+        status: null,
+        ok: false,
+        cacheHit: false,
+        deduped: false,
+      });
+      throw error;
     }
-
-    ingestPsxHtml(trimmed);
-    return { ok: false };
   };
 
   const requestPromise = (async (): Promise<T> => {
@@ -481,11 +546,11 @@ export async function psxFetchJson<T>(
     throw new Error(`PSX JSON endpoint unavailable: ${url}`);
   })();
 
-  inFlightJsonRequests.set(url, requestPromise);
+  inFlightJsonRequests.set(inFlightKey, requestPromise);
   try {
     return await requestPromise;
   } finally {
-    inFlightJsonRequests.delete(url);
+    inFlightJsonRequests.delete(inFlightKey);
   }
 }
 
@@ -500,95 +565,258 @@ function buildPsxAbsoluteUrl(urlOrPath: string): string {
 
 export async function psxFetchHtml(
   urlOrPath: string,
-  timeoutMs = DEFAULT_TIMEOUT_MS
+  timeoutMsOrOptions: number | PsxHtmlRequestOptions = DEFAULT_TIMEOUT_MS
 ): Promise<string> {
-  const response = await fetchWithTimeout(
-    buildPsxAbsoluteUrl(urlOrPath),
-    {
-      headers: {
-        ...PSX_BROWSER_HEADERS,
-        Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
-      },
-    },
-    timeoutMs
-  );
+  const targetUrl = buildPsxAbsoluteUrl(urlOrPath);
+  const timeoutMs =
+    typeof timeoutMsOrOptions === "number"
+      ? timeoutMsOrOptions
+      : (timeoutMsOrOptions.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const forceLive =
+    typeof timeoutMsOrOptions === "object" && timeoutMsOrOptions.forceLive === true;
+  const cacheTtlMs =
+    typeof timeoutMsOrOptions === "object" &&
+    typeof timeoutMsOrOptions.cacheTtlMs === "number"
+      ? timeoutMsOrOptions.cacheTtlMs
+      : RECENT_HTML_CACHE_TTL_MS;
 
-  const html = await response.text();
-  ingestPsxHtml(html);
-
-  if (!response.ok) {
-    throw new Error(`PSX HTML request failed (${response.status}): ${urlOrPath}`);
+  if (!forceLive && cacheTtlMs > 0) {
+    const cachedEntry = recentHtmlResponses.get(targetUrl);
+    if (cachedEntry && Date.now() - cachedEntry.at < cacheTtlMs) {
+      recordNetworkMetric({
+        url: targetUrl,
+        method: "GET",
+        durationMs: 0,
+        status: 200,
+        ok: true,
+        cacheHit: true,
+        deduped: false,
+      });
+      return cachedEntry.html;
+    }
   }
 
-  return html;
+  const inFlightKey = forceLive ? `${targetUrl}::forceLive` : targetUrl;
+  const existingInFlight = inFlightHtmlRequests.get(inFlightKey);
+  if (existingInFlight) {
+    recordNetworkMetric({
+      url: targetUrl,
+      method: "GET",
+      durationMs: 0,
+      status: 200,
+      ok: true,
+      cacheHit: false,
+      deduped: true,
+    });
+    return existingInFlight;
+  }
+
+  const requestPromise = (async (): Promise<string> => {
+    const startedAt = performance.now();
+    try {
+      const response = await fetchPsxWithTimeout(
+        targetUrl,
+        {
+          headers: {
+            ...PSX_BROWSER_HEADERS,
+            Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
+          },
+        },
+        timeoutMs
+      );
+
+      const html = await response.text();
+      ingestPsxHtml(html);
+
+      recordNetworkMetric({
+        url: targetUrl,
+        method: "GET",
+        durationMs: performance.now() - startedAt,
+        status: response.status,
+        ok: response.ok,
+        cacheHit: false,
+        deduped: false,
+      });
+
+      if (!response.ok) {
+        throw new Error(`PSX HTML request failed (${response.status}): ${urlOrPath}`);
+      }
+
+      if (cacheTtlMs > 0) {
+        recentHtmlResponses.set(targetUrl, { at: Date.now(), html });
+      }
+      return html;
+    } catch (error) {
+      if (!(error instanceof Error && error.message.startsWith("PSX HTML request failed"))) {
+        recordNetworkMetric({
+          url: targetUrl,
+          method: "GET",
+          durationMs: performance.now() - startedAt,
+          status: null,
+          ok: false,
+          cacheHit: false,
+          deduped: false,
+        });
+      }
+      throw error;
+    }
+  })();
+
+  inFlightHtmlRequests.set(inFlightKey, requestPromise);
+  try {
+    return await requestPromise;
+  } finally {
+    inFlightHtmlRequests.delete(inFlightKey);
+  }
 }
 
 export async function psxPostForm(
   path: string,
   payload: Record<string, string>,
-  options?: { accept?: string; timeoutMs?: number }
+  options?: {
+    accept?: string;
+    timeoutMs?: number;
+    forceLive?: boolean;
+    cacheTtlMs?: number;
+  }
 ): Promise<string> {
   const targetUrl = buildPsxAbsoluteUrl(path);
   const acceptHeader = options?.accept ?? "text/html, */*; q=0.01";
   const timeoutMs = options?.timeoutMs ?? PSX_JSON_TIMEOUT_MS;
+  const forceLive = options?.forceLive === true;
+  const cacheTtlMs =
+    typeof options?.cacheTtlMs === "number"
+      ? options.cacheTtlMs
+      : RECENT_POST_CACHE_TTL_MS;
   const encodedBody = new URLSearchParams(payload).toString();
+  const cacheKey = `${targetUrl}?${encodedBody}`;
+
+  if (!forceLive && cacheTtlMs > 0) {
+    const recentEntry = recentPostResponses.get(cacheKey);
+    if (recentEntry && Date.now() - recentEntry.at < cacheTtlMs) {
+      recordNetworkMetric({
+        url: targetUrl,
+        method: "POST",
+        durationMs: 0,
+        status: 200,
+        ok: true,
+        cacheHit: true,
+        deduped: false,
+      });
+      return recentEntry.text;
+    }
+  }
+
+  const inFlightKey = forceLive ? `${cacheKey}::forceLive` : cacheKey;
+  const existingInFlight = inFlightPostRequests.get(inFlightKey);
+  if (existingInFlight) {
+    recordNetworkMetric({
+      url: targetUrl,
+      method: "POST",
+      durationMs: 0,
+      status: 200,
+      ok: true,
+      cacheHit: false,
+      deduped: true,
+    });
+    return existingInFlight;
+  }
 
   const attemptPost = async (
     reqId: string
   ): Promise<{ ok: true; text: string } | { ok: false; status: number }> => {
-    const response = await fetchWithTimeout(
-      targetUrl,
-      {
-        method: "POST",
-        headers: {
-          ...PSX_BROWSER_HEADERS,
-          Accept: acceptHeader,
-          "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-          Origin: PSX_BASE_URL,
-          "X-Requested-With": "XMLHttpRequest",
-          "X-Req-Id": reqId,
+    const startedAt = performance.now();
+    try {
+      const response = await fetchPsxWithTimeout(
+        targetUrl,
+        {
+          method: "POST",
+          headers: {
+            ...PSX_BROWSER_HEADERS,
+            Accept: acceptHeader,
+            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+            Origin: PSX_BASE_URL,
+            "X-Requested-With": "XMLHttpRequest",
+            "X-Req-Id": reqId,
+          },
+          body: encodedBody,
         },
-        body: encodedBody,
-      },
-      timeoutMs
-    );
+        timeoutMs
+      );
 
-    const responseText = await response.text();
-    if (response.ok) {
-      return { ok: true, text: responseText };
+      const responseText = await response.text();
+      recordNetworkMetric({
+        url: targetUrl,
+        method: "POST",
+        durationMs: performance.now() - startedAt,
+        status: response.status,
+        ok: response.ok,
+        cacheHit: false,
+        deduped: false,
+      });
+
+      if (response.ok) {
+        return { ok: true, text: responseText };
+      }
+
+      ingestPsxHtml(responseText);
+      return { ok: false, status: response.status };
+    } catch (error) {
+      recordNetworkMetric({
+        url: targetUrl,
+        method: "POST",
+        durationMs: performance.now() - startedAt,
+        status: null,
+        ok: false,
+        cacheHit: false,
+        deduped: false,
+      });
+      throw error;
     }
-
-    ingestPsxHtml(responseText);
-    return { ok: false, status: response.status };
   };
 
-  let reqId = await ensurePsxSession(false);
-  if (!reqId) {
-    reqId = await ensurePsxSession(true);
-  }
-  if (!reqId) {
-    throw new Error(`PSX session token unavailable: ${path}`);
-  }
-
-  const firstAttempt = await attemptPost(reqId);
-  if (firstAttempt.ok) {
-    return firstAttempt.text;
-  }
-
-  const refreshedReqId =
-    cachedReqId && cachedReqId !== reqId
-      ? cachedReqId
-      : await ensurePsxSession(true);
-
-  if (refreshedReqId) {
-    const retryAttempt = await attemptPost(refreshedReqId);
-    if (retryAttempt.ok) {
-      return retryAttempt.text;
+  const requestPromise = (async (): Promise<string> => {
+    let reqId = await ensurePsxSession(false);
+    if (!reqId) {
+      reqId = await ensurePsxSession(true);
     }
-    throw new Error(`PSX POST ${path} failed (${retryAttempt.status})`);
-  }
+    if (!reqId) {
+      throw new Error(`PSX session token unavailable: ${path}`);
+    }
 
-  throw new Error(`PSX POST ${path} failed (${firstAttempt.status})`);
+    const firstAttempt = await attemptPost(reqId);
+    if (firstAttempt.ok) {
+      if (cacheTtlMs > 0) {
+        recentPostResponses.set(cacheKey, { at: Date.now(), text: firstAttempt.text });
+      }
+      return firstAttempt.text;
+    }
+
+    const refreshedReqId =
+      cachedReqId && cachedReqId !== reqId
+        ? cachedReqId
+        : await ensurePsxSession(true);
+
+    if (refreshedReqId) {
+      const retryAttempt = await attemptPost(refreshedReqId);
+      if (retryAttempt.ok) {
+        if (cacheTtlMs > 0) {
+          recentPostResponses.set(cacheKey, { at: Date.now(), text: retryAttempt.text });
+        }
+        return retryAttempt.text;
+      }
+      throw new Error(`PSX POST ${path} failed (${retryAttempt.status})`);
+    }
+
+    throw new Error(`PSX POST ${path} failed (${firstAttempt.status})`);
+  })();
+
+  inFlightPostRequests.set(inFlightKey, requestPromise);
+  try {
+    return await requestPromise;
+  } finally {
+    inFlightPostRequests.delete(inFlightKey);
+  }
 }
 
 function upsertConstituentQuote(item: ParsedConstituentQuoteItem): void {
@@ -626,81 +854,6 @@ function upsertConstituentQuote(item: ParsedConstituentQuoteItem): void {
     volume: item.volume > 0 ? item.volume : existing.volume,
     asOfEpochSec: Math.max(item.asOfEpochSec, existing.asOfEpochSec),
   });
-}
-
-function parseSectorMapFromHtml(html: string): Map<string, string> {
-  const sectorMap = new Map<string, string>();
-  const optionRegex = /<option\b[^>]*value=["']([^"']+)["'][^>]*>([\s\S]*?)<\/option>/gi;
-  let match: RegExpExecArray | null = null;
-  while (true) {
-    match = optionRegex.exec(html);
-    if (!match) {
-      break;
-    }
-    const code = normalizeText(match[1] ?? "").toUpperCase();
-    const label = normalizeText(match[2] ?? "").toUpperCase();
-    if (code.length === 4 && /^\d{4}$/.test(code) && label.length > 0) {
-      sectorMap.set(code, label);
-    }
-  }
-  return sectorMap;
-}
-
-function parseMarketWatchFromHtml(html: string): ParsedConstituentQuoteItem[] {
-  ingestPsxHtml(html);
-  const tbodyMatch = html.match(/<tbody[^>]*>([\s\S]*?)<\/tbody>/i);
-  if (!tbodyMatch?.[1]) {
-    return [];
-  }
-
-  const dynamicSectorMap = parseSectorMapFromHtml(html);
-  const nowEpochSec = Math.floor(Date.now() / 1000);
-  const rowMatches = tbodyMatch[1].match(/<tr\b[\s\S]*?<\/tr>/gi) ?? [];
-  const items: ParsedConstituentQuoteItem[] = [];
-
-  for (const rowHtml of rowMatches) {
-    const cellMatches = rowHtml.match(/<td\b[\s\S]*?<\/td>/gi) ?? [];
-    if (cellMatches.length < 11) {
-      continue;
-    }
-
-    const symbol = parseSymbolFromCell(cellMatches[0] ?? "");
-    if (symbol.length === 0) {
-      continue;
-    }
-
-    const nameFromAttr = parseCompanyNameFromSymbolCell(cellMatches[0] ?? "");
-    const rawSector = normalizeText(cellMatches[1] ?? "");
-    const sectorName = resolveSectorName(rawSector, dynamicSectorMap);
-    const ldcp = parseNumberFromCell(cellMatches[3] ?? "");
-    const open = parseNumberFromCell(cellMatches[4] ?? "");
-    const high = parseNumberFromCell(cellMatches[5] ?? "");
-    const low = parseNumberFromCell(cellMatches[6] ?? "");
-    const current = parseNumberFromCell(cellMatches[7] ?? "");
-    const change = parseNumberFromCell(cellMatches[8] ?? "");
-    const changePct = parseNumberFromCell(cellMatches[9] ?? "");
-    const volume = parseNumberFromCell(cellMatches[10] ?? "");
-
-    const resolvedCurrent = current > 0 ? current : ldcp;
-    const resolvedLdcp = ldcp > 0 ? ldcp : resolvedCurrent - change;
-
-    items.push({
-      symbol,
-      name: nameFromAttr ?? symbol,
-      sectorName,
-      ldcp: resolvedLdcp > 0 ? resolvedLdcp : resolvedCurrent,
-      open: open > 0 ? open : resolvedLdcp,
-      high: high > 0 ? Math.max(high, resolvedCurrent) : resolvedCurrent,
-      low: low > 0 ? Math.min(low, resolvedCurrent) : resolvedCurrent,
-      current: resolvedCurrent,
-      change,
-      changePct,
-      volume: Math.max(0, volume),
-      asOfEpochSec: nowEpochSec,
-    });
-  }
-
-  return items;
 }
 
 export function parseConstituentsFromHtml(html: string): ParsedConstituentQuoteItem[] {
@@ -767,61 +920,34 @@ async function ensureConstituentQuotesLoaded(
   const now = Date.now();
   if (
     !forceRefresh &&
-    cachedConstituentQuotes.size >= 100 &&
+    cachedConstituentQuotes.size >= 50 &&
     now - cachedConstituentsAt < CONSTITUENT_CACHE_TTL_MS
   ) {
     return cachedConstituentQuotes;
   }
 
-  if (inFlightConstituentsPromise) {
+  if (!forceRefresh && inFlightConstituentsPromise) {
     return inFlightConstituentsPromise;
   }
 
-  inFlightConstituentsPromise = (async () => {
-    const fetchMarketWatchTask = (async () => {
-      try {
-        const response = await fetchWithTimeout(PSX_MARKET_WATCH_URL, {
-          headers: {
-            ...PSX_BROWSER_HEADERS,
-            Accept: "text/html",
-          },
-        });
-        if (!response.ok) {
-          return;
-        }
-        const html = await response.text();
-        const items = parseMarketWatchFromHtml(html);
-        for (const item of items) {
-          upsertConstituentQuote(item);
-        }
-      } catch {
-        // Ignore market-watch error if indices succeed.
-      }
-    })();
-
-    const indexCodes = ["KSE100", "KMIALLSHR", "KSE30", "MII30"];
+  const promise = (async () => {
+    const indexCodes = ["KSE100", "KMIALLSHR"];
     const fetchIndicesTasks = indexCodes.map(async (code) => {
       try {
-        const response = await fetchWithTimeout(
+        const html = await psxFetchHtml(
           `${PSX_INDICES_BASE_URL}/${encodeURIComponent(code)}`,
           {
-            headers: {
-              ...PSX_BROWSER_HEADERS,
-              Accept: "text/html",
-            },
+            forceLive: forceRefresh,
+            timeoutMs: DEFAULT_TIMEOUT_MS,
           }
         );
-        if (!response.ok) {
-          return;
-        }
-        const html = await response.text();
         parseConstituentsFromHtml(html);
       } catch {
         // Ignore individual index failure.
       }
     });
 
-    await Promise.allSettled([fetchMarketWatchTask, ...fetchIndicesTasks]);
+    await Promise.allSettled(fetchIndicesTasks);
 
     if (cachedConstituentQuotes.size > 0) {
       cachedConstituentsAt = Date.now();
@@ -830,11 +956,46 @@ async function ensureConstituentQuotesLoaded(
     return cachedConstituentQuotes;
   })();
 
-  try {
-    return await inFlightConstituentsPromise;
-  } finally {
-    inFlightConstituentsPromise = null;
+  if (!forceRefresh) {
+    inFlightConstituentsPromise = promise;
   }
+
+  try {
+    return await promise;
+  } finally {
+    if (inFlightConstituentsPromise === promise) {
+      inFlightConstituentsPromise = null;
+    }
+  }
+}
+
+export function getCachedConstituentQuote(
+  symbol: string,
+  maxAgeMs = CONSTITUENT_CACHE_TTL_MS
+): ParsedConstituentQuoteItem | null {
+  const normalizedSymbol = symbol.trim().toUpperCase();
+  if (normalizedSymbol.length === 0) {
+    return null;
+  }
+
+  const item = cachedConstituentQuotes.get(normalizedSymbol);
+  if (!item || item.current <= 0) {
+    return null;
+  }
+
+  const now = Date.now();
+  const isFreshFromBulk =
+    cachedConstituentsAt > 0 && now - cachedConstituentsAt <= maxAgeMs;
+  const isFreshFromItem =
+    item.asOfEpochSec > 0 && now - item.asOfEpochSec * 1000 <= maxAgeMs;
+
+  return isFreshFromBulk || isFreshFromItem ? item : null;
+}
+
+export async function ensureBulkConstituentQuotes(options?: {
+  forceLive?: boolean;
+}): Promise<Map<string, ParsedConstituentQuoteItem>> {
+  return ensureConstituentQuotesLoaded(options?.forceLive === true);
 }
 
 export async function fetchPsxSymbolsPayload(): Promise<unknown[]> {
@@ -887,21 +1048,12 @@ async function fetchCompanyQuoteFromHtml(symbol: string): Promise<{
   }
 
   try {
-    const response = await fetchWithTimeout(
-      `${PSX_COMPANY_BASE_URL}/${encodeURIComponent(normalizedSymbol)}`,
-      {
-        headers: {
-          ...PSX_BROWSER_HEADERS,
-          Accept: "text/html",
-        },
-      }
+    const html = await psxFetchHtml(
+      `${PSX_COMPANY_BASE_URL}/${encodeURIComponent(normalizedSymbol)}`
     );
-    if (!response.ok) {
+    if (!html) {
       return null;
     }
-
-    const html = await response.text();
-    ingestPsxHtml(html);
 
     const closeMatch = html.match(
       /<div class="quote__close"[^>]*>([\s\S]*?)<\/div>/i
@@ -1171,7 +1323,8 @@ export async function fetchPsxHtmlQuoteFallback(
 }
 
 export async function fetchPsxIntradayRows(
-  symbolOrCode: string
+  symbolOrCode: string,
+  options?: { forceLive?: boolean }
 ): Promise<PsxRawIntradayRow[]> {
   const normalized = symbolOrCode.trim().toUpperCase();
   const endpointUrl = `${PSX_INTRADAY_BASE_URL}/${encodeURIComponent(normalized)}`;
@@ -1179,7 +1332,7 @@ export async function fetchPsxIntradayRows(
   const payload = await psxFetchJson<{
     status?: unknown;
     data?: unknown;
-  }>(endpointUrl);
+  }>(endpointUrl, { forceLive: options?.forceLive === true });
 
   if (
     (typeof payload.status !== "number" || payload.status === 1) &&
@@ -1193,7 +1346,8 @@ export async function fetchPsxIntradayRows(
 }
 
 export async function fetchPsxEodRows(
-  symbolOrCode: string
+  symbolOrCode: string,
+  options?: { forceLive?: boolean }
 ): Promise<PsxRawEodRow[]> {
   const normalized = symbolOrCode.trim().toUpperCase();
   const endpointUrl = `${PSX_EOD_BASE_URL}/${encodeURIComponent(normalized)}`;
@@ -1202,7 +1356,7 @@ export async function fetchPsxEodRows(
     const payload = await psxFetchJson<{
       status?: unknown;
       data?: unknown;
-    }>(endpointUrl);
+    }>(endpointUrl, { forceLive: options?.forceLive === true });
 
     if (
       (typeof payload.status !== "number" || payload.status === 1) &&

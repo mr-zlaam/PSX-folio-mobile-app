@@ -2,12 +2,13 @@ import * as FileSystem from "expo-file-system/legacy";
 import { getCachedDpsMarketStatus } from "@/src/features/market/dps-market-status";
 import { shouldFetchLiveFromDelayedFeed } from "@/src/features/market/market-status";
 import {
-  fetchPsxEodRows,
-  fetchPsxIntradayRows,
+  getLatestEodRows as getSharedLatestEodRows,
+  getLatestIntradayRows as getSharedLatestIntradayRows,
+} from "@/src/features/trade/psx-timeseries-store";
+import {
   getAggregateMarketActivityFallback,
-  ingestPsxHtml,
   parseConstituentsFromHtml,
-  PSX_BROWSER_HEADERS,
+  psxFetchHtml,
 } from "@/src/lib/psx-client";
 
 export type MarketEndpointType = "int" | "eod";
@@ -97,6 +98,7 @@ type ConstituentsCacheEntry = {
 };
 
 const CONSTITUENTS_CACHE_VERSION = 2;
+const MAX_CLOSED_MARKET_CACHE_AGE_MS = 72 * 60 * 60 * 1000;
 
 type ConstituentsCacheStore = {
   version: number;
@@ -685,30 +687,22 @@ async function writeConstituentsStore(store: ConstituentsCacheStore): Promise<vo
 }
 
 async function fetchRowsFromApi(
-  definition: MarketIndexDefinition
+  definition: MarketIndexDefinition,
+  forceLive = false
 ): Promise<MarketTimeseriesRow[]> {
-  return fetchTimeseriesRowsFromApi(definition.code, definition.endpointType);
+  return fetchTimeseriesRowsFromApi(definition.code, definition.endpointType, forceLive);
 }
 
 async function fetchConstituentRowsFromApi(
-  endpointCode: string
+  endpointCode: string,
+  forceLive = false
 ): Promise<MarketIndexConstituent[]> {
   const endpointUrl = `${PSX_INDICES_BASE_URL}/${encodeURIComponent(endpointCode)}`;
-  const response = await fetch(endpointUrl, {
-    headers: {
-      ...PSX_BROWSER_HEADERS,
-      Accept: "text/html",
-    },
+  const html = await psxFetchHtml(endpointUrl, {
+    timeoutMs: 15_000,
+    forceLive,
   });
 
-  if (!response.ok) {
-    throw new Error(
-      `Indices endpoint failed for ${endpointCode} with status ${response.status}`
-    );
-  }
-
-  const html = await response.text();
-  ingestPsxHtml(html);
   parseConstituentsFromHtml(html);
   const parsedItems = parseConstituentRowsFromHtml(html);
   if (parsedItems.length === 0) {
@@ -718,14 +712,84 @@ async function fetchConstituentRowsFromApi(
   return parsedItems;
 }
 
+export function parseIndicesSummaryFromHtml(html: string): Map<string, {
+  highPrice: number;
+  lowPrice: number;
+  latestPrice: number;
+  change: number;
+  changePct: number;
+}> {
+  const result = new Map<
+    string,
+    {
+      highPrice: number;
+      lowPrice: number;
+      latestPrice: number;
+      change: number;
+      changePct: number;
+    }
+  >();
+  const tbodyMatch = html.match(/<tbody[^>]*>([\s\S]*?)<\/tbody>/i);
+  if (!tbodyMatch?.[1]) {
+    return result;
+  }
+
+  const rowMatches = tbodyMatch[1].match(/<tr\b[\s\S]*?<\/tr>/gi) ?? [];
+  for (const rowHtml of rowMatches) {
+    const cellMatches = rowHtml.match(/<td\b[\s\S]*?<\/td>/gi) ?? [];
+    if (cellMatches.length < 6) {
+      continue;
+    }
+
+    const rawIndexLabel = normalizeText(cellMatches[0] ?? "");
+    const codeToken = (rawIndexLabel.split(/\s+/)[0] ?? "").trim().toUpperCase();
+    if (codeToken.length === 0) {
+      continue;
+    }
+
+    const parsedHigh = parseNumberFromCell(cellMatches[1] ?? "");
+    const parsedLow = parseNumberFromCell(cellMatches[2] ?? "");
+    const latestPrice = parseNumberFromCell(cellMatches[3] ?? "");
+    const change = parseNumberFromCell(cellMatches[4] ?? "");
+    const changePct = parseNumberFromCell(cellMatches[5] ?? "");
+    if (latestPrice <= 0) {
+      continue;
+    }
+
+    result.set(codeToken, {
+      highPrice: parsedHigh > 0 ? Math.max(parsedHigh, latestPrice) : latestPrice,
+      lowPrice: parsedLow > 0 ? Math.min(parsedLow, latestPrice) : latestPrice,
+      latestPrice,
+      change,
+      changePct,
+    });
+  }
+
+  return result;
+}
+
 async function fetchTimeseriesRowsFromApi(
   code: string,
-  endpointType: MarketEndpointType
+  endpointType: MarketEndpointType,
+  forceLive = false
 ): Promise<MarketTimeseriesRow[]> {
-  const rawRows =
-    endpointType === "eod"
-      ? await fetchPsxEodRows(code)
-      : await fetchPsxIntradayRows(code);
+  if (endpointType === "eod") {
+    const eodRows = await getSharedLatestEodRows(code, { forceLive });
+    const mapped = mapEodRowsToTimeseriesRows(
+      eodRows.map(([timestamp, closePrice, volume, openPrice]) => ({
+        timestamp,
+        closePrice,
+        volume,
+        openPrice,
+      }))
+    );
+    if (mapped.length === 0) {
+      throw new Error(`Market endpoint returned empty rows for ${code}`);
+    }
+    return mapped;
+  }
+
+  const rawRows = await getSharedLatestIntradayRows(code, { forceLive });
   const rows = normalizeRows(rawRows);
   if (rows.length === 0) {
     throw new Error(`Market endpoint returned empty rows for ${code}`);
@@ -734,8 +798,11 @@ async function fetchTimeseriesRowsFromApi(
   return rows;
 }
 
-async function fetchEodRowsFromApi(code: string): Promise<MarketEodRow[]> {
-  const rawRows = await fetchPsxEodRows(code);
+async function fetchEodRowsFromApi(
+  code: string,
+  forceLive = false
+): Promise<MarketEodRow[]> {
+  const rawRows = await getSharedLatestEodRows(code, { forceLive });
   const rows = normalizeEodRows(rawRows);
   if (rows.length === 0) {
     throw new Error(`Market endpoint returned empty rows for ${code}`);
@@ -918,9 +985,22 @@ async function shouldPreferCachedMarketData(options: {
   try {
     const cachedStatus = await getCachedDpsMarketStatus();
     if (cachedStatus.uiStatus !== "OPEN") {
-      // Treat cache as stale outside live session so periodic sync still
-      // fetches the most recent official close/updates from source.
-      return false;
+      if (cacheAsOfValues.length === 0) {
+        return true;
+      }
+
+      const nowMs = Date.now();
+      return cacheAsOfValues.some((asOfValue) => {
+        if (!asOfValue) {
+          return false;
+        }
+        const parsedMs = Date.parse(asOfValue);
+        if (!Number.isFinite(parsedMs)) {
+          return false;
+        }
+        const ageMs = nowMs - parsedMs;
+        return ageMs >= 0 && ageMs <= MAX_CLOSED_MARKET_CACHE_AGE_MS;
+      });
     }
 
     if (cacheAsOfValues.length === 0) {
@@ -972,12 +1052,13 @@ export async function getCachedMarketSnapshot(): Promise<MarketIndexSnapshot[]> 
 export async function getLatestMarketSnapshot(options?: {
   forceLive?: boolean;
 }): Promise<MarketIndexSnapshot[]> {
+  const forceLive = options?.forceLive === true;
   const cachedItems = await getCachedMarketSnapshot();
   const hasUsableCache = cachedItems.some(
     (item) => item.asOf !== null && Number.isFinite(item.latestPrice) && item.latestPrice > 0
   );
   const shouldUseCache = await shouldPreferCachedMarketData({
-    forceLive: options?.forceLive === true,
+    forceLive,
     hasUsableCache,
     cacheAsOfValues: cachedItems.map((item) => item.asOf),
   });
@@ -987,17 +1068,59 @@ export async function getLatestMarketSnapshot(options?: {
 
   const cachedByCode = new Map(cachedItems.map((item) => [item.code, item]));
 
+  try {
+    const html = await psxFetchHtml(PSX_INDICES_BASE_URL, {
+      timeoutMs: 15_000,
+      forceLive,
+    });
+    const summaryByCode = parseIndicesSummaryFromHtml(html);
+    if (summaryByCode.size > 0) {
+      const asOfIso = new Date().toISOString();
+      const latestItems = MARKET_INDEX_DEFINITIONS.map((definition) => {
+        const summary = summaryByCode.get(definition.code);
+        const cachedItem = cachedByCode.get(definition.code);
+        if (!summary) {
+          return cachedItem ?? getFallbackSnapshot(definition, "fallback");
+        }
+
+        return {
+          code: definition.code,
+          displayCode: definition.displayCode,
+          name: definition.name,
+          highPrice: summary.highPrice,
+          lowPrice: summary.lowPrice,
+          volume: cachedItem?.volume ?? 0,
+          value: cachedItem?.value ?? 0,
+          latestPrice: summary.latestPrice,
+          change: summary.change,
+          changePct: summary.changePct,
+          asOf: asOfIso,
+          source: "live" as const,
+        } satisfies MarketIndexSnapshot;
+      });
+
+      await writeStore({
+        version: 1,
+        updatedAt: asOfIso,
+        items: latestItems,
+      });
+      return latestItems;
+    }
+  } catch {
+    // Fall back to timeseries snapshot below when bulk /indices HTML fails.
+  }
+
   const latestItems = await Promise.all(
     MARKET_INDEX_DEFINITIONS.map(async (definition) => {
       try {
         if (definition.endpointType === "eod") {
-          const rows = await fetchRowsFromApi(definition);
+          const rows = await fetchRowsFromApi(definition, forceLive);
           return toSnapshot(definition, rows, "live");
         }
 
         const [intradayRows, eodRows] = await Promise.all([
-          fetchTimeseriesRowsFromApi(definition.code, "int"),
-          fetchEodRowsFromApi(definition.code).catch(() => []),
+          fetchTimeseriesRowsFromApi(definition.code, "int", forceLive),
+          fetchEodRowsFromApi(definition.code, forceLive).catch(() => []),
         ]);
         const previousCloseFromEod =
           intradayRows.length > 0
@@ -1149,9 +1272,10 @@ export async function getLatestMarketIndexDetail(
   }
 
   try {
+    const forceLive = options?.forceLive === true;
     const [intradayRows, eodRows, constituentsSnapshot] = await Promise.all([
-      fetchTimeseriesRowsFromApi(definition.code, "int").catch(() => []),
-      fetchEodRowsFromApi(definition.code).catch(() => []),
+      fetchTimeseriesRowsFromApi(definition.code, "int", forceLive).catch(() => []),
+      fetchEodRowsFromApi(definition.code, forceLive).catch(() => []),
       getLatestMarketIndexConstituents(definition.code, options).catch(
         () => null
       ),
@@ -1249,10 +1373,11 @@ export async function getLatestMarketIndexConstituents(
   }
 
   const endpointCandidates = getConstituentEndpointCandidates(definition.code);
+  const forceLive = options?.forceLive === true;
 
   for (const endpointCode of endpointCandidates) {
     try {
-      const liveItems = await fetchConstituentRowsFromApi(endpointCode);
+      const liveItems = await fetchConstituentRowsFromApi(endpointCode, forceLive);
       const liveSnapshot: MarketIndexConstituentSnapshot = {
         indexCode: definition.code,
         endpointCode,

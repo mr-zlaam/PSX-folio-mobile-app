@@ -347,44 +347,40 @@ export default function StocksTabScreen() {
     };
 
     try {
-      const [cachedKse100Snapshot, cachedAllShareSnapshot, cachedKmiAllSnapshot] =
+      const [cachedKse100Snapshot, cachedKmiAllSnapshot] =
         await Promise.all([
           getCachedMarketIndexConstituents("KSE100"),
-          getCachedMarketIndexConstituents("ALLSHR"),
           getCachedMarketIndexConstituents("KMIALLSHR"),
         ]);
 
       const cachedGroups = [
         cachedKse100Snapshot?.items ?? [],
-        cachedAllShareSnapshot?.items ?? [],
         cachedKmiAllSnapshot?.items ?? [],
       ];
       if (cachedGroups.some((items) => items.length > 0) && isMountedRef.current) {
         setWeightsBySymbol(mergeConstituentWeights(cachedGroups));
         seedQuotesFromConstituents(
           cachedGroups,
-          cachedAllShareSnapshot?.asOf ?? cachedKse100Snapshot?.asOf ?? null,
+          cachedKse100Snapshot?.asOf ?? cachedKmiAllSnapshot?.asOf ?? null,
           "cache"
         );
       }
 
-      const [latestKse100Snapshot, latestAllShareSnapshot, latestKmiAllSnapshot] =
+      const [latestKse100Snapshot, latestKmiAllSnapshot] =
         await Promise.all([
           getLatestMarketIndexConstituents("KSE100", { forceLive }),
-          getLatestMarketIndexConstituents("ALLSHR", { forceLive }),
           getLatestMarketIndexConstituents("KMIALLSHR", { forceLive }),
         ]);
 
       const latestGroups = [
         latestKse100Snapshot?.items ?? [],
-        latestAllShareSnapshot?.items ?? [],
         latestKmiAllSnapshot?.items ?? [],
       ];
       if (latestGroups.some((items) => items.length > 0) && isMountedRef.current) {
         setWeightsBySymbol(mergeConstituentWeights(latestGroups));
         seedQuotesFromConstituents(
           latestGroups,
-          latestAllShareSnapshot?.asOf ?? latestKse100Snapshot?.asOf ?? null,
+          latestKse100Snapshot?.asOf ?? latestKmiAllSnapshot?.asOf ?? null,
           "live"
         );
       }

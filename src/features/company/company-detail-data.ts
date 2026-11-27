@@ -2,6 +2,8 @@ import * as FileSystem from "expo-file-system/legacy";
 import { psxFetchHtml } from "@/src/lib/psx-client";
 
 const PSX_COMPANY_BASE_URL = "https://dps.psx.com.pk/company";
+const COMPANY_DETAIL_TTL_MS = 30 * 60 * 1000;
+const COMPANY_REPORTS_TTL_MS = 30 * 60 * 1000;
 const COMPANY_SECTION_IDS = [
   "quote",
   "profile",
@@ -77,6 +79,36 @@ type CompanyDetailCacheSnapshot = {
   detail: CompanyDetailSnapshot;
 };
 
+type CompanyReportsCacheSnapshot = {
+  version: 1;
+  updatedAt: string;
+  reports: CompanyDetailMetric[];
+};
+
+const companyDetailMemoryCache = new Map<
+  string,
+  { updatedAtMs: number; detail: CompanyDetailSnapshot }
+>();
+const companyReportsMemoryCache = new Map<
+  string,
+  { updatedAtMs: number; reports: CompanyDetailMetric[] }
+>();
+const inFlightCompanyDetailRequests = new Map<
+  string,
+  Promise<CompanyDetailSnapshot | null>
+>();
+const inFlightCompanyReportsRequests = new Map<
+  string,
+  Promise<CompanyDetailMetric[]>
+>();
+
+export function resetCompanyDetailCacheForTests(): void {
+  companyDetailMemoryCache.clear();
+  companyReportsMemoryCache.clear();
+  inFlightCompanyDetailRequests.clear();
+  inFlightCompanyReportsRequests.clear();
+}
+
 function normalizeSymbol(symbol: string): string {
   return symbol.trim().toUpperCase();
 }
@@ -92,6 +124,19 @@ function getCompanyDetailCacheFileUri(symbol: string): string | null {
   }
 
   return `${FileSystem.documentDirectory}psx-company-${normalizedSymbol}.json`;
+}
+
+function getCompanyReportsCacheFileUri(symbol: string): string | null {
+  if (!FileSystem.documentDirectory) {
+    return null;
+  }
+
+  const normalizedSymbol = normalizeSymbol(symbol);
+  if (normalizedSymbol.length === 0) {
+    return null;
+  }
+
+  return `${FileSystem.documentDirectory}psx-company-reports-${normalizedSymbol}.json`;
 }
 
 function decodeHtmlEntities(value: string): string {
@@ -628,10 +673,21 @@ async function writeCompanyDetailToCache(
   }
 }
 
-async function readCompanyDetailFromCache(
+async function readCompanyDetailSnapshotFromCache(
   symbol: string
-): Promise<CompanyDetailSnapshot | null> {
+): Promise<{ detail: CompanyDetailSnapshot; updatedAtMs: number } | null> {
   const normalizedSymbol = normalizeSymbol(symbol);
+  const memEntry = companyDetailMemoryCache.get(normalizedSymbol);
+  if (memEntry && Date.now() - memEntry.updatedAtMs < COMPANY_DETAIL_TTL_MS) {
+    return {
+      detail: {
+        ...memEntry.detail,
+        source: "cache",
+      },
+      updatedAtMs: memEntry.updatedAtMs,
+    };
+  }
+
   const cacheFileUri = getCompanyDetailCacheFileUri(normalizedSymbol);
   if (!cacheFileUri) {
     return null;
@@ -652,19 +708,47 @@ async function readCompanyDetailFromCache(
       return null;
     }
 
-    return {
+    const updatedAtMs =
+      typeof parsedSnapshot.updatedAt === "string"
+        ? Date.parse(parsedSnapshot.updatedAt)
+        : NaN;
+    const resolvedUpdatedAtMs = Number.isFinite(updatedAtMs) ? updatedAtMs : 0;
+    const cachedDetail: CompanyDetailSnapshot = {
       ...detail,
       source: "cache",
+    };
+
+    if (resolvedUpdatedAtMs > 0) {
+      companyDetailMemoryCache.set(normalizedSymbol, {
+        updatedAtMs: resolvedUpdatedAtMs,
+        detail: cachedDetail,
+      });
+    }
+
+    return {
+      detail: cachedDetail,
+      updatedAtMs: resolvedUpdatedAtMs,
     };
   } catch {
     return null;
   }
 }
 
-async function fetchCompanyDetailHtml(symbol: string): Promise<string> {
+async function readCompanyDetailFromCache(
+  symbol: string
+): Promise<CompanyDetailSnapshot | null> {
+  const snapshot = await readCompanyDetailSnapshotFromCache(symbol);
+  return snapshot ? snapshot.detail : null;
+}
+
+async function fetchCompanyDetailHtml(
+  symbol: string,
+  forceLive = false
+): Promise<string> {
   const normalizedSymbol = normalizeSymbol(symbol);
   const html = await psxFetchHtml(
-    `${PSX_COMPANY_BASE_URL}/${encodeURIComponent(normalizedSymbol)}`
+    `${PSX_COMPANY_BASE_URL}/${encodeURIComponent(normalizedSymbol)}`,
+    { forceLive }
   );
   if (html.trim().length === 0) {
     throw new Error("Company detail response is empty");
@@ -685,72 +769,201 @@ export async function getCachedCompanyDetail(
 }
 
 export async function getLatestCompanyDetail(
-  symbol: string
+  symbol: string,
+  options?: { forceLive?: boolean }
 ): Promise<CompanyDetailSnapshot | null> {
   const normalizedSymbol = normalizeSymbol(symbol);
   if (normalizedSymbol.length === 0) {
     return null;
   }
 
+  const forceLive = options?.forceLive === true;
+  if (!forceLive) {
+    const cachedSnapshot = await readCompanyDetailSnapshotFromCache(normalizedSymbol);
+    if (
+      cachedSnapshot &&
+      cachedSnapshot.updatedAtMs > 0 &&
+      Date.now() - cachedSnapshot.updatedAtMs < COMPANY_DETAIL_TTL_MS
+    ) {
+      return cachedSnapshot.detail;
+    }
+  }
+
+  const inFlightKey = `${normalizedSymbol}:${forceLive ? "force" : "normal"}`;
+  const existingInFlight = inFlightCompanyDetailRequests.get(inFlightKey);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const promise = (async () => {
+    try {
+      const html = await fetchCompanyDetailHtml(normalizedSymbol, forceLive);
+      const parsedDetail = parseCompanyDetailHtml(normalizedSymbol, html, "live");
+      companyDetailMemoryCache.set(normalizedSymbol, {
+        updatedAtMs: Date.now(),
+        detail: parsedDetail,
+      });
+      await writeCompanyDetailToCache(normalizedSymbol, parsedDetail);
+      return parsedDetail;
+    } catch {
+      return getCachedCompanyDetail(normalizedSymbol);
+    }
+  })();
+
+  inFlightCompanyDetailRequests.set(inFlightKey, promise);
   try {
-    const html = await fetchCompanyDetailHtml(normalizedSymbol);
-    const parsedDetail = parseCompanyDetailHtml(normalizedSymbol, html, "live");
-    await writeCompanyDetailToCache(normalizedSymbol, parsedDetail);
-    return parsedDetail;
+    return await promise;
+  } finally {
+    inFlightCompanyDetailRequests.delete(inFlightKey);
+  }
+}
+
+async function readCompanyReportsSnapshotFromCache(
+  symbol: string
+): Promise<{ reports: CompanyDetailMetric[]; updatedAtMs: number } | null> {
+  const normalizedSymbol = normalizeSymbol(symbol);
+  const memEntry = companyReportsMemoryCache.get(normalizedSymbol);
+  if (memEntry && Date.now() - memEntry.updatedAtMs < COMPANY_REPORTS_TTL_MS) {
+    return memEntry;
+  }
+
+  const cacheFileUri = getCompanyReportsCacheFileUri(normalizedSymbol);
+  if (!cacheFileUri) {
+    return null;
+  }
+
+  try {
+    const rawSnapshot = await FileSystem.readAsStringAsync(cacheFileUri);
+    const parsedSnapshot = JSON.parse(rawSnapshot) as Partial<CompanyReportsCacheSnapshot>;
+    if (!Array.isArray(parsedSnapshot.reports)) {
+      return null;
+    }
+    const updatedAtMs =
+      typeof parsedSnapshot.updatedAt === "string"
+        ? Date.parse(parsedSnapshot.updatedAt)
+        : NaN;
+    const resolvedUpdatedAtMs = Number.isFinite(updatedAtMs) ? updatedAtMs : 0;
+    const snapshot = {
+      reports: parsedSnapshot.reports,
+      updatedAtMs: resolvedUpdatedAtMs,
+    };
+    if (resolvedUpdatedAtMs > 0) {
+      companyReportsMemoryCache.set(normalizedSymbol, snapshot);
+    }
+    return snapshot;
   } catch {
-    return getCachedCompanyDetail(normalizedSymbol);
+    return null;
+  }
+}
+
+async function writeCompanyReportsToCache(
+  symbol: string,
+  reports: CompanyDetailMetric[]
+): Promise<void> {
+  const cacheFileUri = getCompanyReportsCacheFileUri(symbol);
+  if (!cacheFileUri) {
+    return;
+  }
+
+  const snapshot: CompanyReportsCacheSnapshot = {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    reports,
+  };
+
+  try {
+    await FileSystem.writeAsStringAsync(cacheFileUri, JSON.stringify(snapshot));
+  } catch {
+    // Ignore cache write errors.
   }
 }
 
 export async function fetchCompanyReports(
-  symbol: string
+  symbol: string,
+  options?: { forceLive?: boolean }
 ): Promise<CompanyDetailMetric[]> {
   const normalizedSymbol = normalizeSymbol(symbol);
   if (normalizedSymbol.length === 0) {
     return [];
   }
 
-  try {
-    const html = await psxFetchHtml(
-      `${PSX_COMPANY_BASE_URL}/reports/${encodeURIComponent(normalizedSymbol)}`
-    );
-    const tableMatch = html.match(/<table\b[\s\S]*?<\/table>/i);
-    if (!tableMatch) {
-      return [];
+  const forceLive = options?.forceLive === true;
+  if (!forceLive) {
+    const cachedSnapshot = await readCompanyReportsSnapshotFromCache(normalizedSymbol);
+    if (
+      cachedSnapshot &&
+      cachedSnapshot.updatedAtMs > 0 &&
+      Date.now() - cachedSnapshot.updatedAtMs < COMPANY_REPORTS_TTL_MS
+    ) {
+      return cachedSnapshot.reports;
     }
+  }
 
-    const bodyRows = parseTableBodyRows(tableMatch[0]);
+  const inFlightKey = `${normalizedSymbol}:${forceLive ? "force" : "normal"}`;
+  const existingInFlight = inFlightCompanyReportsRequests.get(inFlightKey);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
 
-    return bodyRows
-      .map((rowCells) => {
-        const firstCell = rowCells[0] ?? "";
-        const linkMatch = firstCell.match(
-          /<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i
-        );
-        const rawHref = linkMatch?.[1]?.trim() ?? "";
-        const linkText = linkMatch
-          ? normalizeText(linkMatch[2] ?? "")
-          : normalizeText(firstCell);
+  const promise = (async () => {
+    try {
+      const html = await psxFetchHtml(
+        `${PSX_COMPANY_BASE_URL}/reports/${encodeURIComponent(normalizedSymbol)}`,
+        { forceLive }
+      );
+      const tableMatch = html.match(/<table\b[\s\S]*?<\/table>/i);
+      if (!tableMatch) {
+        return [];
+      }
 
-        const reportType = linkText.length > 0 ? linkText : "Report";
-        const periodEnded = rowCells[1] ? normalizeText(rowCells[1]) : "";
-        const postingDate = rowCells[2] ? normalizeText(rowCells[2]) : "";
+      const bodyRows = parseTableBodyRows(tableMatch[0]);
 
-        const parts = [reportType];
-        if (periodEnded) {
-          parts.push(`Period: ${periodEnded}`);
-        }
-        if (postingDate) {
-          parts.push(`Posted: ${postingDate}`);
-        }
+      const reports = bodyRows
+        .map((rowCells) => {
+          const firstCell = rowCells[0] ?? "";
+          const linkMatch = firstCell.match(
+            /<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i
+          );
+          const rawHref = linkMatch?.[1]?.trim() ?? "";
+          const linkText = linkMatch
+            ? normalizeText(linkMatch[2] ?? "")
+            : normalizeText(firstCell);
 
-        return {
-          label: parts.join(" | "),
-          value: rawHref,
-        };
-      })
-      .filter((reportItem) => reportItem.value.length > 0);
-  } catch {
-    return [];
+          const reportType = linkText.length > 0 ? linkText : "Report";
+          const periodEnded = rowCells[1] ? normalizeText(rowCells[1]) : "";
+          const postingDate = rowCells[2] ? normalizeText(rowCells[2]) : "";
+
+          const parts = [reportType];
+          if (periodEnded) {
+            parts.push(`Period: ${periodEnded}`);
+          }
+          if (postingDate) {
+            parts.push(`Posted: ${postingDate}`);
+          }
+
+          return {
+            label: parts.join(" | "),
+            value: rawHref,
+          };
+        })
+        .filter((reportItem) => reportItem.value.length > 0);
+
+      companyReportsMemoryCache.set(normalizedSymbol, {
+        updatedAtMs: Date.now(),
+        reports,
+      });
+      await writeCompanyReportsToCache(normalizedSymbol, reports);
+      return reports;
+    } catch {
+      const cachedSnapshot = await readCompanyReportsSnapshotFromCache(normalizedSymbol);
+      return cachedSnapshot?.reports ?? [];
+    }
+  })();
+
+  inFlightCompanyReportsRequests.set(inFlightKey, promise);
+  try {
+    return await promise;
+  } finally {
+    inFlightCompanyReportsRequests.delete(inFlightKey);
   }
 }

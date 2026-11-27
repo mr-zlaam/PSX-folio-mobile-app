@@ -1016,7 +1016,7 @@ export default function StockDetailScreen() {
   );
 
   const refreshCompanyDetail = React.useCallback(
-    async (showLoader = false) => {
+    async (showLoader = false, forceLive = false) => {
       const requestId = companyDetailRequestIdRef.current + 1;
       companyDetailRequestIdRef.current = requestId;
 
@@ -1038,7 +1038,9 @@ export default function StockDetailScreen() {
           setCompanyDetail(cachedDetail);
         }
 
-        const latestDetail = await getLatestCompanyDetail(normalizedSymbol);
+        const latestDetail = await getLatestCompanyDetail(normalizedSymbol, {
+          forceLive,
+        });
         if (latestDetail && requestId === companyDetailRequestIdRef.current) {
           setCompanyDetail(latestDetail);
         }
@@ -1090,13 +1092,13 @@ export default function StockDetailScreen() {
   React.useEffect(() => {
     const intervalId = setInterval(() => {
       const refreshTasks: Promise<unknown>[] = [
-        refreshQuote(false, true),
-        refreshChart(chartRange, false, true),
-        refreshYearChart(true),
+        refreshQuote(false, false),
+        refreshChart(chartRange, false, false),
+        refreshYearChart(false),
       ];
 
       if (shouldLoadCompanyDetail) {
-        refreshTasks.push(refreshCompanyDetail());
+        refreshTasks.push(refreshCompanyDetail(false, false));
       }
 
       void Promise.allSettled(refreshTasks);
@@ -1125,7 +1127,7 @@ export default function StockDetailScreen() {
       ];
 
       if (shouldLoadCompanyDetail) {
-        refreshTasks.push(refreshCompanyDetail());
+        refreshTasks.push(refreshCompanyDetail(false, true));
       }
 
       await Promise.all(refreshTasks);

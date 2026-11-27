@@ -1,12 +1,21 @@
 import * as FileSystem from "expo-file-system/legacy";
 import { getCachedDpsMarketStatus } from "@/src/features/market/dps-market-status";
 import { shouldFetchLiveFromDelayedFeed } from "@/src/features/market/market-status";
-import { getMemoryCache, setMemoryCache } from "@/src/lib/memory-cache";
 import {
-  fetchPsxEodRows,
+  getCachedEodRows as getSharedCachedEodRows,
+  getCachedIntradayRows as getSharedCachedIntradayRows,
+  getLatestEodRows as getSharedLatestEodRows,
+  getLatestIntradayRows as getSharedLatestIntradayRows,
+  normalizeIntradayRows,
+  type EodRow,
+  type IntradayRow,
+} from "@/src/features/trade/psx-timeseries-store";
+import { clearMemoryCache, getMemoryCache, setMemoryCache } from "@/src/lib/memory-cache";
+import {
   fetchPsxHtmlQuoteFallback,
-  fetchPsxIntradayRows,
   fetchPsxSymbolsPayload,
+  getCachedConstituentQuote,
+  type ParsedConstituentQuoteItem,
 } from "@/src/lib/psx-client";
 
 export const PSX_SYMBOLS_ENDPOINT = "https://dps.psx.com.pk/symbols";
@@ -16,6 +25,11 @@ export const PSX_EOD_ENDPOINT_BASE = "https://dps.psx.com.pk/timeseries/eod";
 const SYMBOLS_CACHE_FILE_URI = FileSystem.documentDirectory
   ? `${FileSystem.documentDirectory}psx-symbols-cache.json`
   : null;
+
+const SYMBOLS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const SYMBOLS_MEMORY_TTL_MS = 60 * 60 * 1000;
+const LIVE_QUOTE_MEMORY_TTL_MS = 60 * 1000;
+const CACHED_QUOTE_MEMORY_TTL_MS = 15 * 1000;
 
 export type PsxSymbol = {
   symbol: string;
@@ -44,9 +58,6 @@ type SymbolsCacheSnapshot = {
   symbols: PsxSymbol[];
 };
 
-type IntradayRow = [number, number, number];
-type EodRow = [number, number, number, number];
-
 const QUOTE_CACHE_VERSION = 2;
 const MAX_CLOSED_MARKET_CACHE_AGE_MS = 72 * 60 * 60 * 1000;
 
@@ -56,12 +67,6 @@ type IntradayCacheSnapshot = {
   rows: IntradayRow[];
 };
 
-type EodCacheSnapshot = {
-  cacheVersion?: number;
-  updatedAt: string;
-  rows: EodRow[];
-};
-
 type RawSymbol = Partial<{
   symbol: unknown;
   name: unknown;
@@ -69,6 +74,13 @@ type RawSymbol = Partial<{
   isETF: unknown;
   isDebt: unknown;
 }>;
+
+let inFlightSymbolsPromise: Promise<PsxSymbol[]> | null = null;
+
+export function resetTradeDataForTests(): void {
+  inFlightSymbolsPromise = null;
+  clearMemoryCache("trade-data");
+}
 
 function sanitizeSymbol(rawSymbol: RawSymbol): PsxSymbol | null {
   if (typeof rawSymbol.symbol !== "string" || rawSymbol.symbol.trim().length === 0) {
@@ -104,7 +116,10 @@ function uniqueSymbols(symbols: PsxSymbol[]): PsxSymbol[] {
   );
 }
 
-async function readSymbolsFromCache(): Promise<PsxSymbol[] | null> {
+async function readSymbolsSnapshotFromCache(): Promise<{
+  symbols: PsxSymbol[];
+  updatedAtMs: number;
+} | null> {
   if (!SYMBOLS_CACHE_FILE_URI) {
     return null;
   }
@@ -120,10 +135,27 @@ async function readSymbolsFromCache(): Promise<PsxSymbol[] | null> {
       .map((rawSymbol) => sanitizeSymbol(rawSymbol))
       .filter((symbolItem): symbolItem is PsxSymbol => symbolItem !== null);
 
-    return sanitizedSymbols.length > 0 ? uniqueSymbols(sanitizedSymbols) : null;
+    if (sanitizedSymbols.length === 0) {
+      return null;
+    }
+
+    const parsedUpdatedAt =
+      typeof parsedSnapshot.updatedAt === "string"
+        ? Date.parse(parsedSnapshot.updatedAt)
+        : NaN;
+
+    return {
+      symbols: uniqueSymbols(sanitizedSymbols),
+      updatedAtMs: Number.isFinite(parsedUpdatedAt) ? parsedUpdatedAt : 0,
+    };
   } catch {
     return null;
   }
+}
+
+async function readSymbolsFromCache(): Promise<PsxSymbol[] | null> {
+  const snapshot = await readSymbolsSnapshotFromCache();
+  return snapshot ? snapshot.symbols : null;
 }
 
 async function writeSymbolsToCache(symbols: PsxSymbol[]): Promise<void> {
@@ -147,39 +179,51 @@ async function writeSymbolsToCache(symbols: PsxSymbol[]): Promise<void> {
 }
 
 async function fetchSymbolsFromApi(): Promise<PsxSymbol[]> {
-  const payload = await fetchPsxSymbolsPayload();
-  const cachedSymbols = await readSymbolsFromCache();
-  const cachedSectorBySymbol = new Map(
-    (cachedSymbols ?? []).map((item) => [item.symbol, item.sectorName])
-  );
-
-  const sanitizedSymbols = payload
-    .map((rawSymbol) => sanitizeSymbol(rawSymbol as RawSymbol))
-    .filter((symbolItem): symbolItem is PsxSymbol => symbolItem !== null)
-    .map((symbolItem) => {
-      if (
-        (symbolItem.sectorName === "EQUITY" || symbolItem.sectorName === "UNKNOWN") &&
-        cachedSectorBySymbol.has(symbolItem.symbol)
-      ) {
-        const cachedSector = cachedSectorBySymbol.get(symbolItem.symbol);
-        if (cachedSector && cachedSector !== "UNKNOWN") {
-          return {
-            ...symbolItem,
-            sectorName: cachedSector,
-          };
-        }
-      }
-      return symbolItem;
-    });
-
-  if (sanitizedSymbols.length === 0) {
-    throw new Error("Symbol API returned no valid symbols");
+  if (inFlightSymbolsPromise) {
+    return inFlightSymbolsPromise;
   }
 
-  return uniqueSymbols(sanitizedSymbols);
+  inFlightSymbolsPromise = (async () => {
+    const payload = await fetchPsxSymbolsPayload();
+    const cachedSymbols = await readSymbolsFromCache();
+    const cachedSectorBySymbol = new Map(
+      (cachedSymbols ?? []).map((item) => [item.symbol, item.sectorName])
+    );
+
+    const sanitizedSymbols = payload
+      .map((rawSymbol) => sanitizeSymbol(rawSymbol as RawSymbol))
+      .filter((symbolItem): symbolItem is PsxSymbol => symbolItem !== null)
+      .map((symbolItem) => {
+        if (
+          (symbolItem.sectorName === "EQUITY" || symbolItem.sectorName === "UNKNOWN") &&
+          cachedSectorBySymbol.has(symbolItem.symbol)
+        ) {
+          const cachedSector = cachedSectorBySymbol.get(symbolItem.symbol);
+          if (cachedSector && cachedSector !== "UNKNOWN") {
+            return {
+              ...symbolItem,
+              sectorName: cachedSector,
+            };
+          }
+        }
+        return symbolItem;
+      });
+
+    if (sanitizedSymbols.length === 0) {
+      throw new Error("Symbol API returned no valid symbols");
+    }
+
+    return uniqueSymbols(sanitizedSymbols);
+  })();
+
+  try {
+    return await inFlightSymbolsPromise;
+  } finally {
+    inFlightSymbolsPromise = null;
+  }
 }
 
-function getIntradayCacheFileUri(symbol: string): string | null {
+function getLegacyIntradayCacheFileUri(symbol: string): string | null {
   if (!FileSystem.documentDirectory) {
     return null;
   }
@@ -190,75 +234,6 @@ function getIntradayCacheFileUri(symbol: string): string | null {
   }
 
   return `${FileSystem.documentDirectory}psx-int-${normalizedSymbol}.json`;
-}
-
-function getEodCacheFileUri(symbol: string): string | null {
-  if (!FileSystem.documentDirectory) {
-    return null;
-  }
-
-  const normalizedSymbol = symbol.trim().toUpperCase();
-  if (normalizedSymbol.length === 0) {
-    return null;
-  }
-
-  return `${FileSystem.documentDirectory}psx-eod-${normalizedSymbol}.json`;
-}
-
-function isIntradayRow(row: unknown): row is IntradayRow {
-  if (!Array.isArray(row) || row.length < 3) {
-    return false;
-  }
-
-  const [timestamp, price, volume] = row;
-  return (
-    typeof timestamp === "number" &&
-    Number.isFinite(timestamp) &&
-    typeof price === "number" &&
-    Number.isFinite(price) &&
-    typeof volume === "number" &&
-    Number.isFinite(volume)
-  );
-}
-
-function isEodRow(row: unknown): row is EodRow {
-  if (!Array.isArray(row) || row.length < 4) {
-    return false;
-  }
-
-  const [timestamp, closePrice, volume, openPrice] = row;
-  return (
-    typeof timestamp === "number" &&
-    Number.isFinite(timestamp) &&
-    typeof closePrice === "number" &&
-    Number.isFinite(closePrice) &&
-    typeof volume === "number" &&
-    Number.isFinite(volume) &&
-    typeof openPrice === "number" &&
-    Number.isFinite(openPrice)
-  );
-}
-
-function normalizeIntradayRows(rows: unknown): IntradayRow[] {
-  if (!Array.isArray(rows)) {
-    return [];
-  }
-
-  return rows
-    .filter(isIntradayRow)
-    .map((row) => [row[0], row[1], row[2]] as IntradayRow)
-    .sort((firstRow, secondRow) => secondRow[0] - firstRow[0]);
-}
-
-function normalizeEodRows(rows: unknown): EodRow[] {
-  if (!Array.isArray(rows)) {
-    return [];
-  }
-
-  return rows
-    .filter(isEodRow)
-    .map((row) => [row[0], row[1], row[2], row[3]] as EodRow)
-    .sort((firstRow, secondRow) => secondRow[0] - firstRow[0]);
 }
 
 function getDayKeyFromEpochSeconds(timestamp: number): number {
@@ -360,8 +335,42 @@ function deriveQuoteFromRows(
   };
 }
 
-async function readIntradayRowsFromCache(symbol: string): Promise<IntradayRow[] | null> {
-  const cacheFileUri = getIntradayCacheFileUri(symbol);
+export function deriveSymbolQuoteFromConstituent(
+  item: ParsedConstituentQuoteItem,
+  source: SymbolQuote["source"] = "live"
+): SymbolQuote {
+  const prevClose = item.ldcp > 0 ? item.ldcp : item.current - item.change;
+  const normalizedPrevClose = prevClose > 0 ? prevClose : item.current;
+  const change =
+    item.change !== 0 || item.current === normalizedPrevClose
+      ? item.change
+      : item.current - normalizedPrevClose;
+  const changePct =
+    item.changePct !== 0 || normalizedPrevClose === 0
+      ? item.changePct
+      : (change / normalizedPrevClose) * 100;
+
+  return {
+    symbol: item.symbol.trim().toUpperCase(),
+    lastPrice: item.current,
+    previousClose: normalizedPrevClose,
+    highPrice: Math.max(item.high > 0 ? item.high : item.current, item.current),
+    lowPrice:
+      item.low > 0 ? Math.min(item.low, item.current) : Math.min(item.current, normalizedPrevClose),
+    change,
+    changePct,
+    lastVolume: item.volume,
+    totalVolume: item.volume,
+    asOf:
+      item.asOfEpochSec > 0
+        ? new Date(item.asOfEpochSec * 1000).toISOString()
+        : new Date().toISOString(),
+    source,
+  };
+}
+
+async function readLegacyIntradayRowsFromCache(symbol: string): Promise<IntradayRow[] | null> {
+  const cacheFileUri = getLegacyIntradayCacheFileUri(symbol);
   if (!cacheFileUri) {
     return null;
   }
@@ -373,94 +382,10 @@ async function readIntradayRowsFromCache(symbol: string): Promise<IntradayRow[] 
       return null;
     }
     const rows = normalizeIntradayRows(parsedSnapshot.rows);
-
     return rows.length > 0 ? rows : null;
   } catch {
     return null;
   }
-}
-
-async function readEodRowsFromCache(symbol: string): Promise<EodRow[] | null> {
-  const cacheFileUri = getEodCacheFileUri(symbol);
-  if (!cacheFileUri) {
-    return null;
-  }
-
-  try {
-    const rawSnapshot = await FileSystem.readAsStringAsync(cacheFileUri);
-    const parsedSnapshot = JSON.parse(rawSnapshot) as Partial<EodCacheSnapshot>;
-    if (parsedSnapshot.cacheVersion !== QUOTE_CACHE_VERSION) {
-      return null;
-    }
-    const rows = normalizeEodRows(parsedSnapshot.rows);
-    return rows.length > 0 ? rows : null;
-  } catch {
-    return null;
-  }
-}
-
-async function writeIntradayRowsToCache(
-  symbol: string,
-  rows: IntradayRow[]
-): Promise<void> {
-  const cacheFileUri = getIntradayCacheFileUri(symbol);
-  if (!cacheFileUri || rows.length === 0) {
-    return;
-  }
-
-  const snapshot: IntradayCacheSnapshot = {
-    cacheVersion: QUOTE_CACHE_VERSION,
-    updatedAt: new Date().toISOString(),
-    rows,
-  };
-
-  try {
-    await FileSystem.writeAsStringAsync(cacheFileUri, JSON.stringify(snapshot));
-  } catch {
-    // Ignore intraday cache write errors and continue with runtime data.
-  }
-}
-
-async function writeEodRowsToCache(symbol: string, rows: EodRow[]): Promise<void> {
-  const cacheFileUri = getEodCacheFileUri(symbol);
-  if (!cacheFileUri || rows.length === 0) {
-    return;
-  }
-
-  const snapshot: EodCacheSnapshot = {
-    cacheVersion: QUOTE_CACHE_VERSION,
-    updatedAt: new Date().toISOString(),
-    rows,
-  };
-
-  try {
-    await FileSystem.writeAsStringAsync(cacheFileUri, JSON.stringify(snapshot));
-  } catch {
-    // Ignore EOD cache write errors to keep runtime flow resilient.
-  }
-}
-
-async function fetchIntradayRowsFromApi(symbol: string): Promise<IntradayRow[]> {
-  const normalizedSymbol = symbol.trim().toUpperCase();
-  const rawRows = await fetchPsxIntradayRows(normalizedSymbol);
-  const rows = normalizeIntradayRows(rawRows);
-  if (rows.length === 0) {
-    throw new Error(`Intraday API returned empty rows for ${normalizedSymbol}`);
-  }
-
-  return rows;
-}
-
-async function fetchEodRowsFromApi(symbol: string): Promise<EodRow[]> {
-  const normalizedSymbol = symbol.trim().toUpperCase();
-  const rawRows = await fetchPsxEodRows(normalizedSymbol);
-  const rows = normalizeEodRows(rawRows);
-  if (rows.length === 0) {
-    throw new Error(`EOD API returned empty rows for ${normalizedSymbol}`);
-  }
-
-  await writeEodRowsToCache(normalizedSymbol, rows);
-  return rows;
 }
 
 async function shouldUseCachedQuote(options: {
@@ -503,10 +428,30 @@ export async function getCachedSymbols(): Promise<PsxSymbol[]> {
   return symbols ?? [];
 }
 
-export async function getLatestSymbols(): Promise<PsxSymbol[]> {
-  const memoryCached = getMemoryCache<PsxSymbol[]>("trade-data", "symbols", 30_000);
-  if (memoryCached && memoryCached.length >= 200) {
-    return memoryCached;
+export async function getLatestSymbols(options?: {
+  forceLive?: boolean;
+}): Promise<PsxSymbol[]> {
+  const forceLive = options?.forceLive === true;
+  if (!forceLive) {
+    const memoryCached = getMemoryCache<PsxSymbol[]>(
+      "trade-data",
+      "symbols",
+      SYMBOLS_MEMORY_TTL_MS
+    );
+    if (memoryCached && memoryCached.length >= 200) {
+      return memoryCached;
+    }
+
+    const diskSnapshot = await readSymbolsSnapshotFromCache();
+    if (
+      diskSnapshot &&
+      diskSnapshot.symbols.length >= 200 &&
+      diskSnapshot.updatedAtMs > 0 &&
+      Date.now() - diskSnapshot.updatedAtMs < SYMBOLS_CACHE_TTL_MS
+    ) {
+      setMemoryCache("trade-data", "symbols", diskSnapshot.symbols);
+      return diskSnapshot.symbols;
+    }
   }
 
   try {
@@ -543,26 +488,38 @@ export function getSymbolQuoteFallback(symbol: string): SymbolQuote {
 }
 
 export async function getCachedSymbolQuote(symbol: string): Promise<SymbolQuote | null> {
-  const memoryKey = `quote:${symbol}`;
-  const cached = getMemoryCache<SymbolQuote>("trade-data", memoryKey, 15_000);
+  const normalizedSymbol = symbol.trim().toUpperCase();
+  if (normalizedSymbol.length === 0) {
+    return null;
+  }
+
+  const memoryKey = `quote:${normalizedSymbol}`;
+  const cached = getMemoryCache<SymbolQuote>(
+    "trade-data",
+    memoryKey,
+    CACHED_QUOTE_MEMORY_TTL_MS
+  );
   if (cached) {
     return cached;
   }
 
-  const [intradayRows, eodRows] = await Promise.all([
-    readIntradayRowsFromCache(symbol),
-    readEodRowsFromCache(symbol),
+  const [sharedIntradayRows, eodRows] = await Promise.all([
+    getSharedCachedIntradayRows(normalizedSymbol),
+    getSharedCachedEodRows(normalizedSymbol),
   ]);
-  const rows = intradayRows;
-  if (!rows) {
+  const rows =
+    sharedIntradayRows.length > 0
+      ? sharedIntradayRows
+      : await readLegacyIntradayRowsFromCache(normalizedSymbol);
+  if (!rows || rows.length === 0) {
     return null;
   }
 
   const previousClose =
     getPreviousCloseFromIntradayRows(rows) ??
-    getPreviousCloseFromEodRows(eodRows ?? [], rows[0][0]);
+    getPreviousCloseFromEodRows(eodRows, rows[0][0]);
 
-  const quote = deriveQuoteFromRows(symbol, rows, "cache", previousClose);
+  const quote = deriveQuoteFromRows(normalizedSymbol, rows, "cache", previousClose);
   if (quote) {
     setMemoryCache("trade-data", memoryKey, quote);
   }
@@ -603,10 +560,33 @@ function deriveQuoteFromHtmlFallback(
   };
 }
 
+async function resolvePreviousCloseForIntraday(
+  normalizedSymbol: string,
+  liveRows: IntradayRow[],
+  forceLive: boolean
+): Promise<number | null> {
+  const fromIntraday = getPreviousCloseFromIntradayRows(liveRows);
+  if (fromIntraday !== null) {
+    return fromIntraday;
+  }
+
+  const cachedEodRows = await getSharedCachedEodRows(normalizedSymbol);
+  const fromCachedEod = getPreviousCloseFromEodRows(cachedEodRows, liveRows[0][0]);
+  if (fromCachedEod !== null) {
+    return fromCachedEod;
+  }
+
+  const liveEodRows = await getSharedLatestEodRows(normalizedSymbol, {
+    forceLive,
+  }).catch(() => [] as EodRow[]);
+  return getPreviousCloseFromEodRows(liveEodRows, liveRows[0][0]);
+}
+
 export async function getLatestSymbolQuote(
   symbol: string,
   options?: {
     forceLive?: boolean;
+    preferBulkConstituents?: boolean;
   }
 ): Promise<SymbolQuote> {
   const normalizedSymbol = symbol.trim().toUpperCase();
@@ -614,10 +594,17 @@ export async function getLatestSymbolQuote(
     return getSymbolQuoteFallback(symbol);
   }
 
+  const forceLive = options?.forceLive === true;
   const memoryKey = `live-quote:${normalizedSymbol}`;
-  const memoryCached = getMemoryCache<SymbolQuote>("trade-data", memoryKey, 30_000);
-  if (memoryCached && !options?.forceLive) {
-    return memoryCached;
+  if (!forceLive) {
+    const memoryCached = getMemoryCache<SymbolQuote>(
+      "trade-data",
+      memoryKey,
+      LIVE_QUOTE_MEMORY_TTL_MS
+    );
+    if (memoryCached) {
+      return memoryCached;
+    }
   }
 
   const cachedQuote = await getCachedSymbolQuote(normalizedSymbol);
@@ -630,21 +617,28 @@ export async function getLatestSymbolQuote(
   const shouldReturnCachedQuote = await shouldUseCachedQuote({
     asOf: cachedQuote?.asOf ?? null,
     hasUsableCache: hasUsableCachedQuote,
-    forceLive: options?.forceLive === true,
+    forceLive,
   });
   if (shouldReturnCachedQuote && cachedQuote) {
     return cachedQuote;
   }
 
-  try {
-    const liveRows = await fetchIntradayRowsFromApi(normalizedSymbol);
-    let previousClose = getPreviousCloseFromIntradayRows(liveRows);
-    if (previousClose === null) {
-      const liveEodRows = await fetchEodRowsFromApi(normalizedSymbol).catch(
-        () => [] as EodRow[]
-      );
-      previousClose = getPreviousCloseFromEodRows(liveEodRows, liveRows[0][0]);
+  if (!forceLive && options?.preferBulkConstituents === true) {
+    const bulkItem = getCachedConstituentQuote(normalizedSymbol);
+    if (bulkItem) {
+      const bulkQuote = deriveSymbolQuoteFromConstituent(bulkItem, "live");
+      setMemoryCache("trade-data", memoryKey, bulkQuote);
+      return bulkQuote;
     }
+  }
+
+  try {
+    const liveRows = await getSharedLatestIntradayRows(normalizedSymbol, { forceLive });
+    const previousClose = await resolvePreviousCloseForIntraday(
+      normalizedSymbol,
+      liveRows,
+      forceLive
+    );
 
     const liveQuote = deriveQuoteFromRows(
       normalizedSymbol,
@@ -657,7 +651,10 @@ export async function getLatestSymbolQuote(
     }
 
     setMemoryCache("trade-data", memoryKey, liveQuote);
-    await writeIntradayRowsToCache(normalizedSymbol, liveRows);
+    setMemoryCache("trade-data", `quote:${normalizedSymbol}`, {
+      ...liveQuote,
+      source: "cache",
+    });
     return liveQuote;
   } catch {
     try {
@@ -689,14 +686,14 @@ export async function getStrictLiveSymbolQuote(symbol: string): Promise<SymbolQu
   }
 
   try {
-    const liveRows = await fetchIntradayRowsFromApi(normalizedSymbol);
-    let previousClose = getPreviousCloseFromIntradayRows(liveRows);
-    if (previousClose === null) {
-      const liveEodRows = await fetchEodRowsFromApi(normalizedSymbol).catch(
-        () => [] as EodRow[]
-      );
-      previousClose = getPreviousCloseFromEodRows(liveEodRows, liveRows[0][0]);
-    }
+    const liveRows = await getSharedLatestIntradayRows(normalizedSymbol, {
+      forceLive: true,
+    });
+    const previousClose = await resolvePreviousCloseForIntraday(
+      normalizedSymbol,
+      liveRows,
+      true
+    );
 
     const liveQuote = deriveQuoteFromRows(
       normalizedSymbol,
@@ -708,7 +705,7 @@ export async function getStrictLiveSymbolQuote(symbol: string): Promise<SymbolQu
       throw new Error(`Unable to derive live quote for ${normalizedSymbol}`);
     }
 
-    await writeIntradayRowsToCache(normalizedSymbol, liveRows);
+    setMemoryCache("trade-data", `live-quote:${normalizedSymbol}`, liveQuote);
     return liveQuote;
   } catch (error) {
     const htmlFallback = await fetchPsxHtmlQuoteFallback(normalizedSymbol);

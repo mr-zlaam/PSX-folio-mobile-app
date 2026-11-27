@@ -442,12 +442,12 @@ export default function MarketIndexScreen() {
       void Promise.allSettled([
         refreshIndexDetail({
           showLoader: false,
-          forceLive: true,
+          forceLive: false,
           preferCachedFirst: false,
         }),
         refreshChartSeries(chartRange, {
           showLoader: false,
-          forceLive: true,
+          forceLive: false,
           preferCachedFirst: false,
         }),
       ]);

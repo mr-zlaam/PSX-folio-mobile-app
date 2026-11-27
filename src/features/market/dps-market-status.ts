@@ -1,6 +1,6 @@
 import * as FileSystem from "expo-file-system/legacy";
-import { getMemoryCache, setMemoryCache } from "@/src/lib/memory-cache";
-import { ingestPsxHtml, PSX_BROWSER_HEADERS } from "@/src/lib/psx-client";
+import { clearMemoryCache, getMemoryCache, setMemoryCache } from "@/src/lib/memory-cache";
+import { psxFetchHtml } from "@/src/lib/psx-client";
 
 type DpsMarketStatusSource = "live" | "cache" | "fallback";
 
@@ -34,7 +34,37 @@ const DPS_MARKET_STATUS_CACHE_FILE_URI = FileSystem.documentDirectory
   ? `${FileSystem.documentDirectory}psx-dps-market-status-cache.json`
   : null;
 
+const MARKET_STATUS_FRESH_TTL_MS = 2 * 60 * 1000;
 const PRIMARY_BOARD_PRIORITY = ["REG", "GEM-REG", "DFC", "CSF", "ODL", "SQR"];
+
+type MarketStatusListener = (snapshot: DpsMarketStatusSnapshot) => void;
+const marketStatusListeners = new Set<MarketStatusListener>();
+let inFlightMarketStatusPromise: Promise<DpsMarketStatusSnapshot> | null = null;
+
+export function resetDpsMarketStatusForTests(): void {
+  inFlightMarketStatusPromise = null;
+  marketStatusListeners.clear();
+  clearMemoryCache("market-status");
+}
+
+export function subscribeToDpsMarketStatus(
+  listener: MarketStatusListener
+): () => void {
+  marketStatusListeners.add(listener);
+  return () => {
+    marketStatusListeners.delete(listener);
+  };
+}
+
+function emitMarketStatusChange(snapshot: DpsMarketStatusSnapshot): void {
+  for (const listener of marketStatusListeners) {
+    try {
+      listener(snapshot);
+    } catch {
+      // Ignore subscriber errors.
+    }
+  }
+}
 
 function decodeHtmlEntities(value: string): string {
   return value
@@ -304,20 +334,14 @@ function parseLiveSnapshotFromHtml(html: string): DpsMarketStatusSnapshot | null
   };
 }
 
-async function fetchLiveMarketStatus(): Promise<DpsMarketStatusSnapshot> {
-  const response = await fetch(DPS_HOME_URL, {
-    headers: {
-      ...PSX_BROWSER_HEADERS,
-      Accept: "text/html",
-    },
+async function fetchLiveMarketStatus(
+  forceLive = false
+): Promise<DpsMarketStatusSnapshot> {
+  const html = await psxFetchHtml(DPS_HOME_URL, {
+    timeoutMs: 12_000,
+    forceLive,
+    cacheTtlMs: forceLive ? 0 : 30_000,
   });
-
-  if (!response.ok) {
-    throw new Error(`DPS market status endpoint failed with ${response.status}`);
-  }
-
-  const html = await response.text();
-  ingestPsxHtml(html);
   const parsedSnapshot = parseLiveSnapshotFromHtml(html);
   if (!parsedSnapshot) {
     throw new Error("DPS market status could not be parsed.");
@@ -347,14 +371,66 @@ export async function getCachedDpsMarketStatus(): Promise<DpsMarketStatusSnapsho
   return snapshot;
 }
 
-export async function getLatestDpsMarketStatus(): Promise<DpsMarketStatusSnapshot> {
-  const cachedSnapshot = await getCachedDpsMarketStatus();
-  try {
-    const liveSnapshot = await fetchLiveMarketStatus();
-    await writeStore(liveSnapshot);
-    return liveSnapshot;
-  } catch {
-    return cachedSnapshot;
+export async function ensureFreshDpsMarketStatus(options?: {
+  forceLive?: boolean;
+}): Promise<DpsMarketStatusSnapshot> {
+  const forceLive = options?.forceLive === true;
+  if (!forceLive) {
+    const freshMemory = getMemoryCache<DpsMarketStatusSnapshot>(
+      "market-status",
+      "live-fresh",
+      MARKET_STATUS_FRESH_TTL_MS
+    );
+    if (freshMemory) {
+      return freshMemory;
+    }
+
+    const cachedSnapshot = await getCachedDpsMarketStatus();
+    if (cachedSnapshot.source !== "fallback" && cachedSnapshot.fetchedAt) {
+      const fetchedAtMs = Date.parse(cachedSnapshot.fetchedAt);
+      if (
+        Number.isFinite(fetchedAtMs) &&
+        Date.now() - fetchedAtMs < MARKET_STATUS_FRESH_TTL_MS
+      ) {
+        setMemoryCache("market-status", "live-fresh", cachedSnapshot);
+        return cachedSnapshot;
+      }
+    }
   }
+
+  if (!forceLive && inFlightMarketStatusPromise) {
+    return inFlightMarketStatusPromise;
+  }
+
+  const promise = (async () => {
+    try {
+      const liveSnapshot = await fetchLiveMarketStatus(forceLive);
+      await writeStore(liveSnapshot);
+      setMemoryCache("market-status", "cached", liveSnapshot);
+      setMemoryCache("market-status", "live-fresh", liveSnapshot);
+      emitMarketStatusChange(liveSnapshot);
+      return liveSnapshot;
+    } catch {
+      return getCachedDpsMarketStatus();
+    }
+  })();
+
+  if (!forceLive) {
+    inFlightMarketStatusPromise = promise;
+  }
+
+  try {
+    return await promise;
+  } finally {
+    if (inFlightMarketStatusPromise === promise) {
+      inFlightMarketStatusPromise = null;
+    }
+  }
+}
+
+export async function getLatestDpsMarketStatus(options?: {
+  forceLive?: boolean;
+}): Promise<DpsMarketStatusSnapshot> {
+  return ensureFreshDpsMarketStatus(options);
 }
 

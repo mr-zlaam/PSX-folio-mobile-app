@@ -1,12 +1,14 @@
 import "@/src/lib/patch-touchable-ripple";
 import "@/src/lib/warm-cache";
 import React from "react";
+import { AppState } from "react-native";
 import { Stack } from "expo-router";
 import { BottomSheetModalProvider } from "@/components/ui/app-bottom-sheet-modal";
 import { StatusBar } from "expo-status-bar";
 import * as SystemUI from "expo-system-ui";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { useColorScheme } from "nativewind";
+import { ensureFreshDpsMarketStatus } from "@/src/features/market/dps-market-status";
 import { APP_COLORS } from "@/src/theme/colors";
 import "../global.css";
 
@@ -20,6 +22,18 @@ export default function RootLayout() {
   React.useEffect(() => {
     void SystemUI.setBackgroundColorAsync(stackBackgroundColor);
   }, [stackBackgroundColor]);
+
+  React.useEffect(() => {
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") {
+        void ensureFreshDpsMarketStatus().catch(() => null);
+      }
+    });
+
+    return () => {
+      subscription.remove();
+    };
+  }, []);
 
   return (
     <GestureHandlerRootView

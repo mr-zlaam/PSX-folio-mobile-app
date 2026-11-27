@@ -12,6 +12,7 @@ import { getCachedDpsMarketStatus } from "@/src/features/market/dps-market-statu
 import { useShariahSymbols } from "@/src/features/market/shariah-symbols";
 import { hasUsableSymbolQuote } from "@/src/features/trade/quote-availability";
 import {
+  deriveSymbolQuoteFromConstituent,
   getCachedSymbolQuote,
   getCachedSymbols,
   getLatestSymbolQuote,
@@ -20,6 +21,7 @@ import {
   PsxSymbol,
   SymbolQuote,
 } from "@/src/features/trade/trade-data";
+import { ensureBulkConstituentQuotes } from "@/src/lib/psx-client";
 import {
   addMultipleSymbolsToWatchlist,
   getSavedWatchlistItems,
@@ -556,10 +558,23 @@ export default function WatchlistTabScreen() {
         return;
       }
 
+      const bulkQuotesMap = await ensureBulkConstituentQuotes({ forceLive }).catch(
+        () => null
+      );
+
       const quotePairs = await Promise.all(
         items.map(async (item) => {
-          const quote = await getLatestSymbolQuote(item.symbol, {
+          const normalizedSymbol = item.symbol.trim().toUpperCase();
+          const bulkItem = bulkQuotesMap?.get(normalizedSymbol);
+          if (bulkItem && bulkItem.current > 0) {
+            return [
+              item,
+              deriveSymbolQuoteFromConstituent(bulkItem, "live"),
+            ] as const;
+          }
+          const quote = await getLatestSymbolQuote(normalizedSymbol, {
             forceLive,
+            preferBulkConstituents: !forceLive,
           });
           return [item, quote] as const;
         })

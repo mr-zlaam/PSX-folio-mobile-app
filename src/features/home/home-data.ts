@@ -1,6 +1,9 @@
 import * as FileSystem from "expo-file-system/legacy";
 import { HomeSnapshot } from "@/src/features/home/types";
-import { fetchPsxEodRows } from "@/src/lib/psx-client";
+import {
+  getCachedEodRows,
+  getLatestEodRows,
+} from "@/src/features/trade/psx-timeseries-store";
 
 export const KSE100_EOD_ENDPOINT = "https://dps.psx.com.pk/timeseries/eod/KSE100";
 export const MOCK_LATEST_KSE100_POINTS = 154292.25;
@@ -167,16 +170,6 @@ async function writeRowsToCache(rows: Kse100TimeseriesRow[]): Promise<void> {
   }
 }
 
-async function fetchRowsFromApi(): Promise<Kse100TimeseriesRow[]> {
-  const rawRows = await fetchPsxEodRows("KSE100");
-  const rows = normalizeRows(rawRows);
-  if (rows.length === 0) {
-    throw new Error("KSE-100 API returned empty timeseries");
-  }
-
-  return rows;
-}
-
 export function getHomeSnapshot(): HomeSnapshot {
   return HOME_PLACEHOLDER_SNAPSHOT;
 }
@@ -190,7 +183,9 @@ export function getLatestKse100SummaryMock(): Kse100Summary {
 }
 
 export async function getCachedKse100Summary(): Promise<Kse100Summary | null> {
-  const cachedRows = await readRowsFromCache();
+  const sharedCachedRows = await getCachedEodRows("KSE100");
+  const cachedRows =
+    sharedCachedRows.length > 0 ? sharedCachedRows : await readRowsFromCache();
   if (!cachedRows) {
     return null;
   }
@@ -206,9 +201,13 @@ export async function getCachedKse100Summary(): Promise<Kse100Summary | null> {
   };
 }
 
-export async function getLatestKse100Summary(): Promise<Kse100Summary> {
+export async function getLatestKse100Summary(options?: {
+  forceLive?: boolean;
+}): Promise<Kse100Summary> {
   try {
-    const liveRows = await fetchRowsFromApi();
+    const liveRows = await getLatestEodRows("KSE100", {
+      forceLive: options?.forceLive === true,
+    });
     const liveSummary = deriveKse100SummaryFromRows(liveRows);
 
     if (!liveSummary) {

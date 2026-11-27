@@ -108,7 +108,23 @@ const ANNOUNCEMENTS_CACHE_FILE_URI = FileSystem.documentDirectory
   ? `${FileSystem.documentDirectory}psx-announcements-cache.json`
   : null;
 
+const ANNOUNCEMENT_CACHE_TTL_MS = 5 * 60 * 1000;
+const announcementsMemoryCache = new Map<
+  PsxAnnouncementSourceKey,
+  { fetchedAtMs: number; snapshot: PsxAnnouncementSnapshot }
+>();
+const inFlightAnnouncementsBySource = new Map<
+  string,
+  Promise<PsxAnnouncementSnapshot>
+>();
+
 let latestAnnouncementFetchTimestamp = 0;
+
+export function resetAnnouncementsCacheForTests(): void {
+  announcementsMemoryCache.clear();
+  inFlightAnnouncementsBySource.clear();
+  latestAnnouncementFetchTimestamp = 0;
+}
 
 function hashString(value: string): string {
   let hash = 0;
@@ -550,8 +566,9 @@ function parseGisRowsToItems(rows: ParsedTableRow[]): PsxAnnouncementItem[] {
 async function postFormRequest(
   path: string,
   payload: Record<string, string>,
+  forceLive = false,
 ): Promise<string> {
-  return psxPostForm(path, payload);
+  return psxPostForm(path, payload, { forceLive });
 }
 
 function formatCalendarDate(date: Date): string {
@@ -561,7 +578,7 @@ function formatCalendarDate(date: Date): string {
   return `${year}-${month}-${day}`;
 }
 
-async function fetchCalendarEvents(): Promise<CalendarEvent[]> {
+async function fetchCalendarEvents(forceLive = false): Promise<CalendarEvent[]> {
   const today = new Date();
   const fromDate = new Date(today);
   const toDate = new Date(today);
@@ -574,7 +591,7 @@ async function fetchCalendarEvents(): Promise<CalendarEvent[]> {
       from: formatCalendarDate(fromDate),
       to: formatCalendarDate(toDate),
     },
-    { accept: "application/json, */*; q=0.01" }
+    { accept: "application/json, */*; q=0.01", forceLive }
   );
 
   const parsed = JSON.parse(rawText) as CalendarResponse;
@@ -588,6 +605,7 @@ async function fetchCalendarEvents(): Promise<CalendarEvent[]> {
 async function fetchSourceItems(
   sourceKey: PsxAnnouncementSourceKey,
   count: number,
+  forceLive = false,
 ): Promise<PsxAnnouncementItem[]> {
   if (
     sourceKey === "psxNotices" ||
@@ -602,53 +620,68 @@ async function fetchSourceItems(
     }
 
     const sourceLabel = getSourceLabel(sourceKey);
-    const html = await postFormRequest("/announcements", {
-      type,
-      symbol: "",
-      query: "",
-      count: String(count),
-      offset: "0",
-      date_from: "",
-      date_to: "",
-      page: "annc",
-    });
+    const html = await postFormRequest(
+      "/announcements",
+      {
+        type,
+        symbol: "",
+        query: "",
+        count: String(count),
+        offset: "0",
+        date_from: "",
+        date_to: "",
+        page: "annc",
+      },
+      forceLive,
+    );
     const rows = parseTableRowsFromHtml(html, sourceKey);
     return parseAnnouncementRowsToItems(sourceKey, sourceLabel, rows);
   }
 
   if (sourceKey === "corporateBriefingSessions") {
     const sourceLabel = getSourceLabel(sourceKey);
-    const html = await postFormRequest("/announcements", {
-      type: "C",
-      symbol: "",
-      query: "",
-      count: String(count),
-      offset: "0",
-      date_from: "",
-      date_to: "",
-      page: "cbs",
-    });
+    const html = await postFormRequest(
+      "/announcements",
+      {
+        type: "C",
+        symbol: "",
+        query: "",
+        count: String(count),
+        offset: "0",
+        date_from: "",
+        date_to: "",
+        page: "cbs",
+      },
+      forceLive,
+    );
     const rows = parseTableRowsFromHtml(html, sourceKey);
     return parseAnnouncementRowsToItems(sourceKey, sourceLabel, rows);
   }
 
   if (sourceKey === "payouts") {
-    const html = await postFormRequest("/payouts", {
-      symbol: "",
-      count: String(count),
-      offset: "0",
-    });
+    const html = await postFormRequest(
+      "/payouts",
+      {
+        symbol: "",
+        count: String(count),
+        offset: "0",
+      },
+      forceLive,
+    );
     const rows = parseTableRowsFromHtml(html, sourceKey);
     return parsePayoutRowsToItems(rows);
   }
 
   if (sourceKey === "agmEogmCalendar") {
-    const events = await fetchCalendarEvents();
+    const events = await fetchCalendarEvents(forceLive);
     return parseCalendarEventsToItems(events).slice(0, count);
   }
 
   if (sourceKey === "gisAuctionResults") {
-    const html = await psxFetchHtml("/gis-auction-results", 20_000);
+    const html = await psxFetchHtml("/gis-auction-results", {
+      timeoutMs: 20_000,
+      forceLive,
+    });
     const rows = parseTableRowsFromHtml(html, sourceKey);
     return parseGisRowsToItems(rows).slice(0, count);
   }
@@ -808,35 +841,85 @@ export async function getCachedPsxAnnouncements(
 
 export async function getLatestPsxAnnouncements(
   sourceKey: PsxAnnouncementSourceKey,
-  options?: { count?: number },
+  options?: { count?: number; forceLive?: boolean },
 ): Promise<PsxAnnouncementSnapshot> {
   const nowTimestamp = Date.now();
   const count = Math.max(1, Math.min(options?.count ?? DEFAULT_FETCH_COUNT, 100));
+  const forceLive = options?.forceLive === true;
 
-  try {
-    const liveItems = await fetchSourceItems(sourceKey, count);
-    latestAnnouncementFetchTimestamp = nowTimestamp;
-    const asOf = new Date().toISOString();
-
-    await updateAnnouncementsCache(sourceKey, {
-      asOf,
-      items: liveItems,
-    });
-
-    return {
-      sourceKey,
-      sourceLabel: getSourceLabel(sourceKey),
-      asOf,
-      items: liveItems,
-      source: "live",
-    };
-  } catch {
-    const cachedSnapshot = await getCachedPsxAnnouncements(sourceKey);
-    if (cachedSnapshot) {
-      return cachedSnapshot;
+  if (!forceLive) {
+    const memEntry = announcementsMemoryCache.get(sourceKey);
+    if (
+      memEntry &&
+      nowTimestamp - memEntry.fetchedAtMs < ANNOUNCEMENT_CACHE_TTL_MS &&
+      memEntry.snapshot.items.length >= 0
+    ) {
+      return {
+        ...memEntry.snapshot,
+        source: "cache",
+      };
     }
 
-    return getFallbackSnapshot(sourceKey);
+    const cachedSnapshot = await getCachedPsxAnnouncements(sourceKey);
+    if (cachedSnapshot?.asOf) {
+      const asOfMs = Date.parse(cachedSnapshot.asOf);
+      if (
+        Number.isFinite(asOfMs) &&
+        nowTimestamp - asOfMs < ANNOUNCEMENT_CACHE_TTL_MS
+      ) {
+        announcementsMemoryCache.set(sourceKey, {
+          fetchedAtMs: asOfMs,
+          snapshot: cachedSnapshot,
+        });
+        return cachedSnapshot;
+      }
+    }
+  }
+
+  const inFlightKey = `${sourceKey}:${count}:${forceLive ? "force" : "normal"}`;
+  const existingInFlight = inFlightAnnouncementsBySource.get(inFlightKey);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const promise = (async () => {
+    try {
+      const liveItems = await fetchSourceItems(sourceKey, count, forceLive);
+      latestAnnouncementFetchTimestamp = Date.now();
+      const asOf = new Date().toISOString();
+
+      await updateAnnouncementsCache(sourceKey, {
+        asOf,
+        items: liveItems,
+      });
+
+      const liveSnapshot: PsxAnnouncementSnapshot = {
+        sourceKey,
+        sourceLabel: getSourceLabel(sourceKey),
+        asOf,
+        items: liveItems,
+        source: "live",
+      };
+      announcementsMemoryCache.set(sourceKey, {
+        fetchedAtMs: Date.now(),
+        snapshot: liveSnapshot,
+      });
+      return liveSnapshot;
+    } catch {
+      const cachedSnapshot = await getCachedPsxAnnouncements(sourceKey);
+      if (cachedSnapshot) {
+        return cachedSnapshot;
+      }
+
+      return getFallbackSnapshot(sourceKey);
+    }
+  })();
+
+  inFlightAnnouncementsBySource.set(inFlightKey, promise);
+  try {
+    return await promise;
+  } finally {
+    inFlightAnnouncementsBySource.delete(inFlightKey);
   }
 }
 
