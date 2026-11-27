@@ -9,7 +9,8 @@ import {
 } from "react-native";
 import { useLocalSearchParams } from "expo-router";
 import { useGuardedRouter } from "@/src/lib/navigation";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import AppSafeAreaView from "@/components/ui/app-safe-area-view";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useColorScheme } from "nativewind";
 import AppBackIconButton from "@/components/ui/app-back-icon-button";
 import AppBackgroundRefreshIndicator from "@/components/ui/app-background-refresh-indicator";
@@ -590,7 +591,7 @@ export default function PortfolioSectorScreen() {
   );
 
   return (
-    <SafeAreaView
+    <AppSafeAreaView
       edges={["top", "left", "right"]}
       className="flex-1 bg-app-bg dark:bg-app-bgDark"
     >
@@ -684,6 +685,6 @@ export default function PortfolioSectorScreen() {
           )}
         </View>
       </ScrollView>
-    </SafeAreaView>
+    </AppSafeAreaView>
   );
 }

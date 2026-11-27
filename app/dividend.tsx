@@ -9,7 +9,8 @@ import {
 } from "react-native";
 import { useLocalSearchParams } from "expo-router";
 import { useGuardedRouter } from "@/src/lib/navigation";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import AppSafeAreaView from "@/components/ui/app-safe-area-view";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import DateTimePicker, {
   DateTimePickerEvent,
 } from "@react-native-community/datetimepicker";
@@ -505,7 +506,7 @@ export default function DividendScreen() {
   ]);
 
   return (
-    <SafeAreaView
+    <AppSafeAreaView
       edges={["top", "left", "right"]}
       className="flex-1 bg-app-bg dark:bg-app-bgDark"
     >
@@ -733,6 +734,6 @@ export default function DividendScreen() {
         actionLabel="Done"
         onClose={closeNotice}
       />
-    </SafeAreaView>
+    </AppSafeAreaView>
   );
 }

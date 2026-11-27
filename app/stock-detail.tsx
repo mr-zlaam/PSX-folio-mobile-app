@@ -61,7 +61,8 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import AppSafeAreaView from "@/components/ui/app-safe-area-view";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 const STOCK_DETAIL_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 const CHART_RANGE_OPTIONS: StockChartRange[] = [
@@ -1326,7 +1327,7 @@ export default function StockDetailScreen() {
       : "--";
 
   return (
-    <SafeAreaView
+    <AppSafeAreaView
       edges={["top", "left", "right"]}
       className="flex-1 bg-app-bg dark:bg-app-bgDark"
     >
@@ -2157,6 +2158,6 @@ export default function StockDetailScreen() {
           </View>
         </BottomSheetView>
       </BottomSheetModal>
-    </SafeAreaView>
+    </AppSafeAreaView>
   );
 }

@@ -18,7 +18,8 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import AppSafeAreaView from "@/components/ui/app-safe-area-view";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 type NoticeFact = {
   label: string;
@@ -369,7 +370,7 @@ export default function NotificationDetailScreen() {
   }, [notification, router]);
 
   return (
-    <SafeAreaView
+    <AppSafeAreaView
       edges={["top", "left", "right"]}
       className="flex-1 bg-app-bg dark:bg-app-bgDark"
     >
@@ -522,6 +523,6 @@ export default function NotificationDetailScreen() {
           )}
         </ScrollView>
       </View>
-    </SafeAreaView>
+    </AppSafeAreaView>
   );
 }

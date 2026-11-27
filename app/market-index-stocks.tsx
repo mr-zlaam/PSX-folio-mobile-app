@@ -30,7 +30,8 @@ import {
   BottomSheetModal,
   BottomSheetView,
 } from "@/components/ui/app-bottom-sheet-modal";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import AppSafeAreaView from "@/components/ui/app-safe-area-view";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 const MARKET_CONSTITUENTS_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 type ConstituentsSort =
@@ -375,7 +376,7 @@ export default function MarketIndexStocksScreen() {
   }, [normalizedCode]);
 
   return (
-    <SafeAreaView
+    <AppSafeAreaView
       edges={["top", "left", "right"]}
       className="flex-1 bg-app-bg dark:bg-app-bgDark"
     >
@@ -575,6 +576,6 @@ export default function MarketIndexStocksScreen() {
           </View>
         </BottomSheetView>
       </BottomSheetModal>
-    </SafeAreaView>
+    </AppSafeAreaView>
   );
 }

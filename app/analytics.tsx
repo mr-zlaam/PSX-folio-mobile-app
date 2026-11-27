@@ -50,7 +50,8 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import AppSafeAreaView from "@/components/ui/app-safe-area-view";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 const ANALYTICS_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 const TREND_RANGE_OPTIONS: AnalyticsTrendRange[] = ["1M", "3M", "6M", "1Y", "ALL"];
@@ -832,7 +833,7 @@ export default function AnalyticsScreen() {
   );
 
   return (
-    <SafeAreaView
+    <AppSafeAreaView
       edges={["top", "left", "right"]}
       className="flex-1 bg-app-bg dark:bg-app-bgDark"
     >
@@ -1364,6 +1365,6 @@ export default function AnalyticsScreen() {
           </View>
         </BottomSheetView>
       </BottomSheetModal>
-    </SafeAreaView>
+    </AppSafeAreaView>
   );
 }

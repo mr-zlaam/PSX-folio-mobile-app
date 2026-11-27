@@ -18,7 +18,8 @@ import {
   View,
 } from "react-native";
 import { useLocalSearchParams } from "expo-router";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import AppSafeAreaView from "@/components/ui/app-safe-area-view";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useGuardedRouter } from "@/src/lib/navigation";
 import { useDeferredFocusEffect } from "@/src/lib/use-deferred-focus-effect";
 import {
@@ -928,7 +929,7 @@ export default function StocksTabScreen() {
   ]);
 
   return (
-    <SafeAreaView
+    <AppSafeAreaView
       edges={["top", "left", "right"]}
       className="flex-1 bg-app-bg dark:bg-app-bgDark"
     >
@@ -1030,6 +1031,6 @@ export default function StocksTabScreen() {
           </View>
         </BottomSheetView>
       </BottomSheetModal>
-    </SafeAreaView>
+    </AppSafeAreaView>
   );
 }

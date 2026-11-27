@@ -25,7 +25,8 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import AppSafeAreaView from "@/components/ui/app-safe-area-view";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 const NOTIFICATIONS_REFRESH_INTERVAL_MS =
   IN_APP_NOTIFICATIONS_REVALIDATE_INTERVAL_MS;
@@ -217,7 +218,7 @@ export default function NotificationsScreen() {
   );
 
   return (
-    <SafeAreaView
+    <AppSafeAreaView
       edges={["top", "left", "right"]}
       className="flex-1 bg-app-bg dark:bg-app-bgDark"
     >
@@ -281,7 +282,7 @@ export default function NotificationsScreen() {
 
           {isInitialLoading ? (
             <View style={{ minHeight: loadingSkeletonMinHeight }} className="gap-3">
-              <View className="rounded-3xl bg-brand-white p-4 shadow-md shadow-app-highlight/30 dark:shadow-none dark:border dark:border-app-highlightDark/25 dark:bg-brand-white/10">
+              <View className="rounded-3xl border border-app-highlight/10 bg-brand-white p-4 shadow-md shadow-app-highlight/30 dark:shadow-none dark:border-app-highlightDark/25 dark:bg-brand-white/10">
                 <View className="flex-row items-center justify-between">
                   <AppSkeletonBlock width="26%" height={12} borderRadius={7} />
                   <AppSkeletonBlock width={40} height={20} borderRadius={10} />
@@ -467,6 +468,6 @@ export default function NotificationsScreen() {
           )}
         </View>
       </ScrollView>
-    </SafeAreaView>
+    </AppSafeAreaView>
   );
 }

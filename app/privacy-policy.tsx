@@ -4,7 +4,8 @@ import { useGuardedRouter } from "@/src/lib/navigation";
 import Constants from "expo-constants";
 import React from "react";
 import { Text, View } from "react-native";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import AppSafeAreaView from "@/components/ui/app-safe-area-view";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
 
 const PRIVACY_POLICY_URL = "https://psxfolio.netlify.app/privacy/";
@@ -28,7 +29,7 @@ export default function PrivacyPolicyScreen() {
   const [isWebViewLoading, setIsWebViewLoading] = React.useState(true);
 
   return (
-    <SafeAreaView
+    <AppSafeAreaView
       edges={["top", "left", "right", "bottom"]}
       className="flex-1 bg-app-bg dark:bg-app-bgDark"
     >
@@ -100,6 +101,6 @@ export default function PrivacyPolicyScreen() {
           App Version: v{appVersion}
         </Text>
       </View>
-    </SafeAreaView>
+    </AppSafeAreaView>
   );
 }

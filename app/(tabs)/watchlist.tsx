@@ -68,7 +68,8 @@ import Animated, {
   useSharedValue,
 } from "react-native-reanimated";
 import { useColorScheme } from "nativewind";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import AppSafeAreaView from "@/components/ui/app-safe-area-view";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 const WATCHLIST_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -1161,7 +1162,7 @@ export default function WatchlistTabScreen() {
   );
 
   return (
-    <SafeAreaView
+    <AppSafeAreaView
       edges={["top", "left", "right"]}
       className="flex-1 bg-app-bg dark:bg-app-bgDark"
     >
@@ -1576,6 +1577,6 @@ export default function WatchlistTabScreen() {
         actionLabel="Done"
         onClose={closeNotice}
       />
-    </SafeAreaView>
+    </AppSafeAreaView>
   );
 }

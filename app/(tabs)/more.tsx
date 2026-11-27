@@ -4,7 +4,8 @@ import { useGuardedRouter } from "@/src/lib/navigation";
 import { useColorScheme } from "nativewind";
 import React from "react";
 import { ScrollView, Text, TouchableOpacity, View } from "react-native";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import AppSafeAreaView from "@/components/ui/app-safe-area-view";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { APP_COLORS } from "@/src/theme/colors";
 
 type MoreGridItem = {
@@ -186,7 +187,7 @@ export default function MoreTabScreen() {
   );
 
   return (
-    <SafeAreaView
+    <AppSafeAreaView
       edges={["top", "left", "right"]}
       className="flex-1 bg-app-bg dark:bg-app-bgDark"
     >
@@ -249,6 +250,6 @@ export default function MoreTabScreen() {
           </ScrollView>
         </View>
       </View>
-    </SafeAreaView>
+    </AppSafeAreaView>
   );
 }

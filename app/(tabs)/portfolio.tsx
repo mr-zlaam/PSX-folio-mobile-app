@@ -15,7 +15,8 @@ import {
 import * as DocumentPicker from "expo-document-picker";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import AppSafeAreaView from "@/components/ui/app-safe-area-view";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useColorScheme } from "nativewind";
 import {
   BottomSheetBackdrop,
@@ -1030,7 +1031,7 @@ export default function PortfolioTabScreen() {
   }, [isBackupBusy, refreshPortfolio]);
 
   return (
-    <SafeAreaView
+    <AppSafeAreaView
       edges={["top", "left", "right"]}
       className="flex-1 bg-app-bg dark:bg-app-bgDark"
     >
@@ -1351,6 +1352,6 @@ export default function PortfolioTabScreen() {
           </View>
         </BottomSheetView>
       </BottomSheetModal>
-    </SafeAreaView>
+    </AppSafeAreaView>
   );
 }

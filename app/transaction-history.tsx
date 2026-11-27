@@ -9,7 +9,8 @@ import {
   View,
 } from "react-native";
 
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import AppSafeAreaView from "@/components/ui/app-safe-area-view";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useColorScheme } from "nativewind";
 import AppBackIconButton from "@/components/ui/app-back-icon-button";
 import AppButton from "@/components/ui/app-button";
@@ -564,7 +565,7 @@ export default function TransactionHistoryScreen() {
   }, [pendingDeleteEntry]);
 
   return (
-    <SafeAreaView
+    <AppSafeAreaView
       edges={["top", "left", "right"]}
       className="flex-1 bg-app-bg dark:bg-app-bgDark"
     >
@@ -897,6 +898,6 @@ export default function TransactionHistoryScreen() {
         actionLabel="Done"
         onClose={() => setNotice(null)}
       />
-    </SafeAreaView>
+    </AppSafeAreaView>
   );
 }

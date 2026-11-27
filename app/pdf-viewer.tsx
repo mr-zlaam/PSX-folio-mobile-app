@@ -5,7 +5,8 @@ import { useGuardedRouter } from "@/src/lib/navigation";
 import { useLocalSearchParams } from "expo-router";
 import React from "react";
 import { Text, View } from "react-native";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import AppSafeAreaView from "@/components/ui/app-safe-area-view";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView, WebViewMessageEvent } from "react-native-webview";
 
 const PSX_BASE_URL = "https://dps.psx.com.pk";
@@ -234,7 +235,7 @@ export default function PdfViewerScreen() {
   );
 
   return (
-    <SafeAreaView
+    <AppSafeAreaView
       edges={["top", "left", "right", "bottom"]}
       className="flex-1 bg-app-bg dark:bg-app-bgDark"
     >
@@ -347,6 +348,6 @@ export default function PdfViewerScreen() {
           </View>
         )}
       </View>
-    </SafeAreaView>
+    </AppSafeAreaView>
   );
 }
