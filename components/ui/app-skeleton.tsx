@@ -1,5 +1,8 @@
+import { APP_COLORS } from "@/src/theme/colors";
+import { useColorScheme } from "nativewind";
 import React from "react";
-import { View, ViewStyle } from "react-native";
+import { LayoutChangeEvent, View, ViewStyle } from "react-native";
+import Svg, { Path } from "react-native-svg";
 import Animated, {
   cancelAnimation,
   Easing,
@@ -98,6 +101,36 @@ export function AppSkeletonTextGroup({
   );
 }
 
+const CHART_SKELETON_VERTICAL_PADDING = 8;
+const SKELETON_LINE_VALUES = [
+  0.22, 0.34, 0.29, 0.44, 0.39, 0.56, 0.48, 0.62,
+  0.54, 0.46, 0.58, 0.69, 0.61, 0.72, 0.64, 0.53,
+  0.61, 0.74, 0.68, 0.81, 0.72, 0.63, 0.71, 0.59,
+  0.67, 0.79, 0.73, 0.86, 0.77, 0.83, 0.75, 0.88,
+] as const;
+
+function buildSkeletonChartPath(width: number, height: number): string {
+  if (width <= 0 || height <= 0 || SKELETON_LINE_VALUES.length < 2) {
+    return "";
+  }
+
+  const plotHeight = Math.max(height - CHART_SKELETON_VERTICAL_PADDING * 2, 1);
+  const lastIndex = SKELETON_LINE_VALUES.length - 1;
+  let path = "";
+
+  for (let index = 0; index <= lastIndex; index += 1) {
+    const x = (index / lastIndex) * width;
+    const normalized = SKELETON_LINE_VALUES[index]!;
+    const y = CHART_SKELETON_VERTICAL_PADDING + (1 - normalized) * plotHeight;
+    path +=
+      index === 0
+        ? `M ${x.toFixed(2)} ${y.toFixed(2)}`
+        : ` L ${x.toFixed(2)} ${y.toFixed(2)}`;
+  }
+
+  return path;
+}
+
 type AppChartSkeletonProps = {
   height?: number;
   className?: string;
@@ -107,7 +140,11 @@ export function AppChartSkeleton({
   height = 170,
   className,
 }: AppChartSkeletonProps) {
+  const { colorScheme } = useColorScheme();
+  const isDarkMode = colorScheme === "dark";
+  const [plotWidth, setPlotWidth] = React.useState(0);
   const shimmerProgress = useSharedValue(0);
+  const pulseProgress = useSharedValue(0);
 
   React.useEffect(() => {
     shimmerProgress.value = 0;
@@ -120,10 +157,37 @@ export function AppChartSkeleton({
       false
     );
 
+    pulseProgress.value = 0;
+    pulseProgress.value = withRepeat(
+      withTiming(1, {
+        duration: 950,
+        easing: Easing.inOut(Easing.ease),
+      }),
+      -1,
+      true
+    );
+
     return () => {
       cancelAnimation(shimmerProgress);
+      cancelAnimation(pulseProgress);
     };
-  }, [shimmerProgress]);
+  }, [pulseProgress, shimmerProgress]);
+
+  const handlePlotLayout = React.useCallback((event: LayoutChangeEvent) => {
+    const nextWidth = Math.round(event.nativeEvent.layout.width);
+    setPlotWidth((previousWidth) =>
+      previousWidth === nextWidth ? previousWidth : nextWidth
+    );
+  }, []);
+
+  const linePath = React.useMemo(
+    () => buildSkeletonChartPath(plotWidth, height),
+    [height, plotWidth]
+  );
+
+  const pulseStyle = useAnimatedStyle(() => ({
+    opacity: 0.45 + pulseProgress.value * 0.55,
+  }));
 
   const shimmerStyle = useAnimatedStyle(() => {
     const translateX = -220 + shimmerProgress.value * 740;
@@ -131,6 +195,10 @@ export function AppChartSkeleton({
       transform: [{ translateX }, { rotateZ: "13deg" }],
     };
   });
+
+  const skeletonStrokeColor = isDarkMode
+    ? APP_COLORS.brand.white
+    : APP_COLORS.brand.purple;
 
   return (
     <View
@@ -142,19 +210,29 @@ export function AppChartSkeleton({
         .join(" ")}
     >
       <View
+        onLayout={handlePlotLayout}
         style={{ height }}
-        className="relative justify-between overflow-hidden rounded-xl py-4"
+        className="relative overflow-hidden"
       >
-        <View className="h-[1px] w-full bg-app-highlight/10 dark:bg-brand-white/10" />
-        <View className="items-center justify-center gap-2 px-4">
-          <View className="h-[1px] w-full bg-app-highlight/10 dark:bg-brand-white/10" />
-          <View className="h-2.5 w-3/5 rounded-full bg-app-highlight/10 dark:bg-brand-white/10" />
-        </View>
-        <View className="h-[1px] w-full bg-app-highlight/10 dark:bg-brand-white/10" />
+        {plotWidth > 0 && linePath.length > 0 ? (
+          <Animated.View style={pulseStyle}>
+            <Svg width={plotWidth} height={height}>
+              <Path
+                d={linePath}
+                fill="none"
+                stroke={skeletonStrokeColor}
+                strokeWidth={2.5}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeOpacity={isDarkMode ? 0.24 : 0.2}
+              />
+            </Svg>
+          </Animated.View>
+        ) : null}
 
         <Animated.View
           pointerEvents="none"
-          className="absolute -bottom-2 -top-2 w-40 bg-brand-white/60 opacity-45 dark:bg-brand-white/15 dark:opacity-35"
+          className="absolute -bottom-2 -top-2 w-40 bg-brand-white/60 opacity-40 dark:bg-brand-white/15 dark:opacity-30"
           style={shimmerStyle}
         />
       </View>

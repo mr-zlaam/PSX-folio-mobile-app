@@ -96,8 +96,10 @@ type ConstituentsCacheEntry = {
   items: MarketIndexConstituent[];
 };
 
+const CONSTITUENTS_CACHE_VERSION = 2;
+
 type ConstituentsCacheStore = {
-  version: 1;
+  version: number;
   updatedAt: string;
   byCode: Record<string, ConstituentsCacheEntry>;
 };
@@ -163,7 +165,7 @@ const MARKET_CONSTITUENTS_CACHE_FILE_URI = FileSystem.documentDirectory
 
 const INDEX_CONSTITUENT_ENDPOINT_CANDIDATES: Record<string, string[]> = {
   KSE100: ["KSE100", "KSE100PR"],
-  ALLSHR: ["KSE100", "KMIALLSHR"],
+  ALLSHR: ["ALLSHR", "KMIALLSHR", "KSE100"],
   KSE30: ["KSE30"],
   KMI30: ["KMI30"],
   MII30: ["MII30"],
@@ -574,13 +576,20 @@ async function writeStore(store: MarketSnapshotStore): Promise<void> {
 function getSafeConstituentsStore(rawValue: unknown): ConstituentsCacheStore {
   if (!rawValue || typeof rawValue !== "object" || Array.isArray(rawValue)) {
     return {
-      version: 1,
+      version: CONSTITUENTS_CACHE_VERSION,
       updatedAt: new Date().toISOString(),
       byCode: {},
     };
   }
 
   const parsedStore = rawValue as Partial<ConstituentsCacheStore>;
+  if (parsedStore.version !== CONSTITUENTS_CACHE_VERSION) {
+    return {
+      version: CONSTITUENTS_CACHE_VERSION,
+      updatedAt: new Date().toISOString(),
+      byCode: {},
+    };
+  }
   const rawByCode =
     parsedStore.byCode && typeof parsedStore.byCode === "object" && !Array.isArray(parsedStore.byCode)
       ? parsedStore.byCode
@@ -634,7 +643,7 @@ function getSafeConstituentsStore(rawValue: unknown): ConstituentsCacheStore {
   });
 
   return {
-    version: 1,
+    version: CONSTITUENTS_CACHE_VERSION,
     updatedAt:
       typeof parsedStore.updatedAt === "string"
         ? parsedStore.updatedAt
@@ -646,7 +655,7 @@ function getSafeConstituentsStore(rawValue: unknown): ConstituentsCacheStore {
 async function readConstituentsStore(): Promise<ConstituentsCacheStore> {
   if (!MARKET_CONSTITUENTS_CACHE_FILE_URI) {
     return {
-      version: 1,
+      version: CONSTITUENTS_CACHE_VERSION,
       updatedAt: new Date().toISOString(),
       byCode: {},
     };
@@ -657,7 +666,7 @@ async function readConstituentsStore(): Promise<ConstituentsCacheStore> {
     return getSafeConstituentsStore(JSON.parse(rawStore));
   } catch {
     return {
-      version: 1,
+      version: CONSTITUENTS_CACHE_VERSION,
       updatedAt: new Date().toISOString(),
       byCode: {},
     };
@@ -775,7 +784,7 @@ async function upsertConstituentsCache(
     snapshot.endpointCode?.trim().toUpperCase() ?? normalizedCode;
 
   const nextStore: ConstituentsCacheStore = {
-    version: 1,
+    version: CONSTITUENTS_CACHE_VERSION,
     updatedAt: new Date().toISOString(),
     byCode: {
       ...store.byCode,

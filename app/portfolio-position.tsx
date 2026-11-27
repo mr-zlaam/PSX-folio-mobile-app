@@ -356,8 +356,11 @@ export default function PortfolioPositionScreen() {
 
     const firstPrice = chartSeries.points[0].price;
     const lastPrice = chartSeries.points[chartSeries.points.length - 1].price;
+    if (chartRange === "1D" && holding && holding.previousClose > 0) {
+      return lastPrice - holding.previousClose;
+    }
     return lastPrice - firstPrice;
-  }, [chartSeries.points]);
+  }, [chartRange, chartSeries.points, holding]);
 
   const chartLineColor = React.useMemo(() => {
     if (chartToneValue > 0) {

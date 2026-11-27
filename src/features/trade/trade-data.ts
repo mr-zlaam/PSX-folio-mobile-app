@@ -47,12 +47,17 @@ type SymbolsCacheSnapshot = {
 type IntradayRow = [number, number, number];
 type EodRow = [number, number, number, number];
 
+const QUOTE_CACHE_VERSION = 2;
+const MAX_CLOSED_MARKET_CACHE_AGE_MS = 72 * 60 * 60 * 1000;
+
 type IntradayCacheSnapshot = {
+  cacheVersion?: number;
   updatedAt: string;
   rows: IntradayRow[];
 };
 
 type EodCacheSnapshot = {
+  cacheVersion?: number;
   updatedAt: string;
   rows: EodRow[];
 };
@@ -364,6 +369,9 @@ async function readIntradayRowsFromCache(symbol: string): Promise<IntradayRow[] 
   try {
     const rawSnapshot = await FileSystem.readAsStringAsync(cacheFileUri);
     const parsedSnapshot = JSON.parse(rawSnapshot) as Partial<IntradayCacheSnapshot>;
+    if (parsedSnapshot.cacheVersion !== QUOTE_CACHE_VERSION) {
+      return null;
+    }
     const rows = normalizeIntradayRows(parsedSnapshot.rows);
 
     return rows.length > 0 ? rows : null;
@@ -381,6 +389,9 @@ async function readEodRowsFromCache(symbol: string): Promise<EodRow[] | null> {
   try {
     const rawSnapshot = await FileSystem.readAsStringAsync(cacheFileUri);
     const parsedSnapshot = JSON.parse(rawSnapshot) as Partial<EodCacheSnapshot>;
+    if (parsedSnapshot.cacheVersion !== QUOTE_CACHE_VERSION) {
+      return null;
+    }
     const rows = normalizeEodRows(parsedSnapshot.rows);
     return rows.length > 0 ? rows : null;
   } catch {
@@ -398,6 +409,7 @@ async function writeIntradayRowsToCache(
   }
 
   const snapshot: IntradayCacheSnapshot = {
+    cacheVersion: QUOTE_CACHE_VERSION,
     updatedAt: new Date().toISOString(),
     rows,
   };
@@ -416,6 +428,7 @@ async function writeEodRowsToCache(symbol: string, rows: EodRow[]): Promise<void
   }
 
   const snapshot: EodCacheSnapshot = {
+    cacheVersion: QUOTE_CACHE_VERSION,
     updatedAt: new Date().toISOString(),
     rows,
   };
@@ -463,8 +476,15 @@ async function shouldUseCachedQuote(options: {
   try {
     const cachedMarketStatus = await getCachedDpsMarketStatus();
     if (cachedMarketStatus.uiStatus !== "OPEN") {
-      // Market is closed — prices are frozen, use cached data.
-      return true;
+      if (!asOf) {
+        return false;
+      }
+      const asOfMs = new Date(asOf).getTime();
+      if (!Number.isFinite(asOfMs)) {
+        return false;
+      }
+      const ageMs = Date.now() - asOfMs;
+      return ageMs >= 0 && ageMs <= MAX_CLOSED_MARKET_CACHE_AGE_MS;
     }
 
     return !shouldFetchLiveFromDelayedFeed({

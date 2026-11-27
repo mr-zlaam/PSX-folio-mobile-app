@@ -39,6 +39,7 @@ import {
   StockChartRange,
   StockChartSeries,
 } from "@/src/features/trade/stock-chart-data";
+import { resolveStockDetailMetrics } from "@/src/features/trade/stock-detail-metrics";
 import { APP_COLORS } from "@/src/theme/colors";
 import { useLocalSearchParams } from "expo-router";
 import { useGuardedRouter } from "@/src/lib/navigation";
@@ -1251,15 +1252,39 @@ export default function StockDetailScreen() {
     []
   );
 
-  const chartToneValue = React.useMemo(() => {
-    if (chartSeries.points.length < 2) {
-      return 0;
-    }
+  const chartLastPoint = chartSeries.points[chartSeries.points.length - 1] ?? null;
+  const activePoint = selectedChartPoint ?? chartLastPoint;
 
-    const firstPrice = chartSeries.points[0].price;
-    const lastPrice = chartSeries.points[chartSeries.points.length - 1].price;
-    return lastPrice - firstPrice;
-  }, [chartSeries.points]);
+  const {
+    isQuoteStaleForChart,
+    displayPrice,
+    displayChange,
+    displayChangePct,
+    chartToneValue,
+    dayRange,
+  } = React.useMemo(
+    () =>
+      resolveStockDetailMetrics({
+        chartRange,
+        chartPoints: chartSeries.points,
+        chartAsOf: chartSeries.asOf,
+        quote,
+      }),
+    [chartRange, chartSeries.asOf, chartSeries.points, quote]
+  );
+
+  const staleQuoteRefreshKeyRef = React.useRef<string>("");
+  React.useEffect(() => {
+    if (!isQuoteStaleForChart || normalizedSymbol.length === 0) {
+      return;
+    }
+    const refreshKey = `${normalizedSymbol}:${chartSeries.asOf ?? "none"}`;
+    if (staleQuoteRefreshKeyRef.current === refreshKey) {
+      return;
+    }
+    staleQuoteRefreshKeyRef.current = refreshKey;
+    void refreshQuote(false, true);
+  }, [chartSeries.asOf, isQuoteStaleForChart, normalizedSymbol, refreshQuote]);
 
   const chartLineColor = React.useMemo(() => {
     if (chartToneValue > 0) {
@@ -1276,55 +1301,6 @@ export default function StockDetailScreen() {
   const chartGridColor = isDarkMode
     ? APP_COLORS.text.placeholderDark
     : APP_COLORS.text.placeholderLight;
-
-  const chartLastPoint = chartSeries.points[chartSeries.points.length - 1] ?? null;
-  const activePoint = selectedChartPoint ?? chartLastPoint;
-  const latestPriceFromChart = chartLastPoint?.price ?? 0;
-  const displayPrice =
-    chartRange === "1D" && latestPriceFromChart > 0
-      ? latestPriceFromChart
-      : quote.lastPrice > 0
-        ? quote.lastPrice
-        : latestPriceFromChart;
-  const displayReferenceClose =
-    quote.previousClose > 0
-      ? quote.previousClose
-      : Number.isFinite(quote.lastPrice - quote.change) &&
-          quote.lastPrice - quote.change > 0
-        ? quote.lastPrice - quote.change
-        : 0;
-  const displayChange =
-    displayReferenceClose > 0 ? displayPrice - displayReferenceClose : quote.change;
-  const displayChangePct =
-    displayReferenceClose > 0
-      ? (displayChange / displayReferenceClose) * 100
-      : quote.changePct;
-  const dayRange = React.useMemo(() => {
-    const possibleValues = [
-      quote.lowPrice,
-      quote.highPrice,
-      displayPrice,
-      latestPriceFromChart,
-    ].filter((value) => Number.isFinite(value) && value > 0);
-
-    if (possibleValues.length === 0) {
-      return null;
-    }
-
-    const lowCandidate = quote.lowPrice > 0 ? quote.lowPrice : Math.min(...possibleValues);
-    const highCandidate =
-      quote.highPrice > 0 ? quote.highPrice : Math.max(...possibleValues);
-    const lowValue = Math.min(lowCandidate, highCandidate);
-    const highValue = Math.max(lowCandidate, highCandidate);
-    const currentValue =
-      displayPrice > 0 ? displayPrice : latestPriceFromChart > 0 ? latestPriceFromChart : highValue;
-
-    return {
-      lowValue,
-      highValue,
-      currentValue,
-    };
-  }, [displayPrice, latestPriceFromChart, quote.highPrice, quote.lowPrice]);
   const week52Range = React.useMemo(() => {
     const pricePoints = yearChartSeries.points
       .map((pointItem) => pointItem.price)

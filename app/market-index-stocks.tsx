@@ -1,7 +1,7 @@
 import AppBackIconButton from "@/components/ui/app-back-icon-button";
 import AppBackgroundRefreshIndicator from "@/components/ui/app-background-refresh-indicator";
 import { AppListScreenSkeleton } from "@/components/ui/app-skeleton";
-import ShariahChip from "@/components/ui/shariah-chip";
+import { StockConstituentCard } from "@/components/ui/stock-constituent-card";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import {
   getCachedMarketIndexConstituents,
@@ -10,7 +10,6 @@ import {
   MarketIndexConstituentSnapshot,
 } from "@/src/features/market/market-data";
 import { useShariahSymbols } from "@/src/features/market/shariah-symbols";
-import { formatSignedPercentage } from "@/src/features/home/home-formatters";
 import { APP_COLORS } from "@/src/theme/colors";
 import { useLocalSearchParams } from "expo-router";
 import { useGuardedRouter } from "@/src/lib/navigation";
@@ -67,53 +66,6 @@ const CONSTITUENTS_SHARIAH_FILTER_OPTIONS: {
   { value: "shariah", label: "Shariah" },
   { value: "nonShariah", label: "Non-Shariah" },
 ];
-
-function getValueToneClassName(value: number): string {
-  if (value > 0) {
-    return "text-success-green";
-  }
-
-  if (value < 0) {
-    return "text-brand-red";
-  }
-
-  return "text-app-text dark:text-app-textDark";
-}
-
-function formatPoints(value: number): string {
-  if (!Number.isFinite(value)) {
-    return "0.00";
-  }
-
-  return value.toLocaleString("en-PK", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-}
-
-function formatCompactMetric(value: number): string {
-  if (!Number.isFinite(value) || value <= 0) {
-    return "0";
-  }
-
-  if (value >= 1_000_000_000_000) {
-    return `${(value / 1_000_000_000_000).toFixed(1)}T`;
-  }
-
-  if (value >= 1_000_000_000) {
-    return `${(value / 1_000_000_000).toFixed(1)}B`;
-  }
-
-  if (value >= 1_000_000) {
-    return `${(value / 1_000_000).toFixed(1)}M`;
-  }
-
-  if (value >= 1_000) {
-    return `${(value / 1_000).toFixed(1)}K`;
-  }
-
-  return Math.round(value).toLocaleString("en-PK");
-}
 
 function formatUpdatedAt(value: string | null): string {
   if (!value) {
@@ -542,53 +494,18 @@ export default function MarketIndexStocksScreen() {
           {filteredConstituents.length > 0 ? (
             <View className="gap-2">
               {filteredConstituents.map((item) => (
-                <TouchableOpacity
+                <StockConstituentCard
                   key={item.symbol}
-                  activeOpacity={0.9}
-                  onPress={() => handleOpenStock(item.symbol)}
-                  className="rounded-xl bg-brand-white p-3 shadow-md shadow-app-highlight/30 dark:shadow-none dark:border dark:border-app-highlightDark/25 dark:bg-brand-white/10"
-                >
-                  <View className="flex-row items-start justify-between gap-3">
-                    <View className="flex-1">
-                      <View className="flex-row items-center gap-2">
-                        <Text className="text-base font-extrabold text-app-text dark:text-app-textDark">
-                          {item.symbol}
-                        </Text>
-                        {isShariahCompliantSymbol(item.symbol) ? (
-                          <ShariahChip compact />
-                        ) : null}
-                      </View>
-                      <Text
-                        className="mt-0.5 text-xs font-semibold text-app-text dark:text-app-textDark"
-                        numberOfLines={1}
-                      >
-                        {item.name}
-                      </Text>
-                      <Text className="mt-1 text-[10px] font-semibold uppercase tracking-wide text-app-highlight dark:text-app-highlightDark">
-                        Weight {item.idxWeightPct.toFixed(2)}%
-                      </Text>
-                    </View>
-
-                    <View className="items-end">
-                      <Text className="text-base font-extrabold text-app-text dark:text-app-textDark">
-                        {formatPoints(item.current)}
-                      </Text>
-                      <Text
-                        className={[
-                          "mt-0.5 text-xs font-bold",
-                          getValueToneClassName(item.change),
-                        ]
-                          .filter(Boolean)
-                          .join(" ")}
-                      >
-                        {`${item.change > 0 ? "+" : ""}${formatPoints(item.change)} (${formatSignedPercentage(item.changePct)})`}
-                      </Text>
-                      <Text className="mt-1 text-[10px] font-semibold text-app-text dark:text-app-textDark">
-                        Vol {formatCompactMetric(item.volume)}
-                      </Text>
-                    </View>
-                  </View>
-                </TouchableOpacity>
+                  symbol={item.symbol}
+                  name={item.name}
+                  weightPct={item.idxWeightPct}
+                  price={item.current}
+                  change={item.change}
+                  changePct={item.changePct}
+                  volume={item.volume}
+                  isShariahCompliant={isShariahCompliantSymbol(item.symbol)}
+                  onPress={handleOpenStock}
+                />
               ))}
             </View>
           ) : null}

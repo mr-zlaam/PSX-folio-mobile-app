@@ -1,8 +1,9 @@
 
 import AppBackIconButton from "@/components/ui/app-back-icon-button";
 import {
-  AppSkeletonBlock,
-} from "@/components/ui/app-skeleton";
+  StockConstituentCard,
+  StockConstituentCardSkeleton,
+} from "@/components/ui/stock-constituent-card";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useColorScheme } from "nativewind";
 import React from "react";
@@ -18,12 +19,12 @@ import {
 } from "react-native";
 import { useLocalSearchParams } from "expo-router";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import ShariahChip from "@/components/ui/shariah-chip";
 import { useGuardedRouter } from "@/src/lib/navigation";
 import { useDeferredFocusEffect } from "@/src/lib/use-deferred-focus-effect";
 import {
   getCachedMarketIndexConstituents,
   getLatestMarketIndexConstituents,
+  MarketIndexConstituent,
 } from "@/src/features/market/market-data";
 import { getCachedDpsMarketStatus } from "@/src/features/market/dps-market-status";
 import { useShariahSymbols } from "@/src/features/market/shariah-symbols";
@@ -45,7 +46,7 @@ import {
   SymbolQuote,
 } from "@/src/features/trade/trade-data";
 
-const STOCK_ROW_HEIGHT = 184;
+const STOCK_ROW_HEIGHT = 86;
 const STOCK_ROW_SPACING = 8;
 const STOCK_PAGE_SIZE = 20;
 const MAX_CONCURRENT_QUOTE_REQUESTS = 6;
@@ -77,314 +78,6 @@ const STOCK_SORT_OPTIONS: {
 function sortSymbolsAlphabetically(symbols: PsxSymbol[]): PsxSymbol[] {
   return [...symbols].sort((firstSymbol, secondSymbol) =>
     firstSymbol.symbol.localeCompare(secondSymbol.symbol)
-  );
-}
-
-function getChangeTextClassName(change: number): string {
-  if (change > 0) {
-    return "text-success-green";
-  }
-
-  if (change < 0) {
-    return "text-brand-red";
-  }
-
-  return "text-app-text dark:text-app-textDark";
-}
-
-function formatPrice(value: number): string {
-  if (!Number.isFinite(value)) {
-    return "--";
-  }
-
-  return value.toFixed(2);
-}
-
-function formatSignedPriceChange(value: number): string {
-  if (!Number.isFinite(value)) {
-    return "0.00";
-  }
-
-  if (value > 0) {
-    return `+${value.toFixed(2)}`;
-  }
-
-  if (value < 0) {
-    return `-${Math.abs(value).toFixed(2)}`;
-  }
-
-  return "0.00";
-}
-
-function formatSignedPercentage(value: number): string {
-  if (!Number.isFinite(value)) {
-    return "0.00%";
-  }
-
-  const absoluteValue = Math.abs(value).toFixed(2);
-  if (value > 0) {
-    return `+${absoluteValue}%`;
-  }
-
-  if (value < 0) {
-    return `-${absoluteValue}%`;
-  }
-
-  return "0.00%";
-}
-
-function formatCompactVolume(value: number): string {
-  if (!Number.isFinite(value) || value <= 0) {
-    return "0";
-  }
-
-  if (value >= 1_000_000_000) {
-    return `${(value / 1_000_000_000).toFixed(2)}B`;
-  }
-
-  if (value >= 1_000_000) {
-    return `${(value / 1_000_000).toFixed(2)}M`;
-  }
-
-  if (value >= 1_000) {
-    return `${(value / 1_000).toFixed(2)}K`;
-  }
-
-  return Math.round(value).toLocaleString("en-PK");
-}
-
-function formatWeightPercentage(value: number | undefined): string {
-  if (!Number.isFinite(value)) {
-    return "--";
-  }
-
-  return `${(value ?? 0).toFixed(2)}%`;
-}
-
-function getRelativePercentage(currentValue: number, referenceValue: number): number {
-  if (!Number.isFinite(currentValue) || !Number.isFinite(referenceValue) || referenceValue === 0) {
-    return 0;
-  }
-
-  return ((currentValue - referenceValue) / referenceValue) * 100;
-}
-
-const StockRow = React.memo(function StockRow({
-  symbolItem,
-  quote,
-  weightPct,
-  isShariahCompliant,
-  onPress,
-}: {
-  symbolItem: PsxSymbol;
-  quote?: SymbolQuote;
-  weightPct?: number;
-  isShariahCompliant: boolean;
-  onPress: (symbol: string) => void;
-}) {
-  const isQuoteReady = Boolean(quote);
-  const highPct = quote
-    ? getRelativePercentage(quote.highPrice, quote.previousClose)
-    : 0;
-  const lowPct = quote
-    ? getRelativePercentage(quote.lowPrice, quote.previousClose)
-    : 0;
-  const totalVolume = quote?.totalVolume ?? quote?.lastVolume ?? 0;
-
-  return (
-    <TouchableOpacity
-      activeOpacity={0.88}
-      onPress={() => onPress(symbolItem.symbol)}
-      className="h-[184px] rounded-2xl bg-brand-white px-5 pt-4 pb-5 shadow-md shadow-app-highlight/30 dark:shadow-none dark:border dark:border-app-highlightDark/25 dark:bg-brand-white/10"
-    >
-      <View className="flex-row items-start justify-between gap-3">
-        <View className="flex-1">
-          <View className="flex-row items-center gap-2">
-            <Text className="text-lg font-extrabold text-app-text dark:text-app-textDark">
-              {symbolItem.symbol}
-            </Text>
-            {isShariahCompliant ? <ShariahChip compact /> : null}
-          </View>
-          <Text
-            className="mt-1 text-sm font-semibold text-app-text dark:text-app-textDark"
-            numberOfLines={1}
-          >
-            {symbolItem.name}
-          </Text>
-          <Text
-            className="mt-1 text-xs font-semibold uppercase tracking-wide text-app-highlight dark:text-app-highlightDark"
-            numberOfLines={1}
-          >
-            {symbolItem.sectorName}
-          </Text>
-          <Text className="mt-0.5 text-[10px] font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark">
-            Weight {formatWeightPercentage(weightPct)}
-          </Text>
-        </View>
-
-        <View className="items-end">
-          <Text className="text-xl font-extrabold text-app-text dark:text-app-textDark">
-            {isQuoteReady ? formatPrice(quote?.lastPrice ?? 0) : "--"}
-          </Text>
-          <Text
-            className={["mt-1 text-xs font-extrabold", getChangeTextClassName(quote?.change ?? 0)]
-              .filter(Boolean)
-              .join(" ")}
-          >
-            {isQuoteReady
-              ? `${formatSignedPriceChange(quote?.change ?? 0)} (${formatSignedPercentage(quote?.changePct ?? 0)})`
-              : ""}
-          </Text>
-          {!isQuoteReady ? (
-            <View className="mt-1">
-              <AppSkeletonBlock width={88} height={10} borderRadius={6} />
-            </View>
-          ) : null}
-        </View>
-      </View>
-
-      <View className="mt-3 flex-row">
-        <View className="w-1/2 pr-2">
-          <Text className="text-[10px] font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark">
-            High
-          </Text>
-          <Text className="mt-0.5 text-sm font-bold text-app-text dark:text-app-textDark">
-            {isQuoteReady ? formatPrice(quote?.highPrice ?? 0) : "--"}
-          </Text>
-          <Text
-            className={["text-[11px] font-bold", getChangeTextClassName(highPct)]
-              .filter(Boolean)
-              .join(" ")}
-          >
-            {isQuoteReady ? formatSignedPercentage(highPct) : "--"}
-          </Text>
-        </View>
-
-        <View className="w-1/2 pl-2">
-          <Text className="text-[10px] font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark">
-            Low
-          </Text>
-          <Text className="mt-0.5 text-sm font-bold text-app-text dark:text-app-textDark">
-            {isQuoteReady ? formatPrice(quote?.lowPrice ?? 0) : "--"}
-          </Text>
-          <Text
-            className={["text-[11px] font-bold", getChangeTextClassName(lowPct)]
-              .filter(Boolean)
-              .join(" ")}
-          >
-            {isQuoteReady ? formatSignedPercentage(lowPct) : "--"}
-          </Text>
-        </View>
-      </View>
-
-      <View className="mt-2 flex-row items-center justify-between">
-        <Text className="text-[10px] font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark">
-          Total Volume
-        </Text>
-        <Text className="text-xs font-bold text-app-text dark:text-app-textDark">
-          {isQuoteReady ? formatCompactVolume(totalVolume) : "--"}
-        </Text>
-      </View>
-    </TouchableOpacity>
-  );
-},
-(previousProps, nextProps) =>
-  previousProps.symbolItem.symbol === nextProps.symbolItem.symbol &&
-  previousProps.symbolItem.name === nextProps.symbolItem.name &&
-  previousProps.symbolItem.sectorName === nextProps.symbolItem.sectorName &&
-  previousProps.weightPct === nextProps.weightPct &&
-  previousProps.quote?.symbol === nextProps.quote?.symbol &&
-  previousProps.quote?.lastPrice === nextProps.quote?.lastPrice &&
-  previousProps.quote?.change === nextProps.quote?.change &&
-  previousProps.quote?.changePct === nextProps.quote?.changePct &&
-  previousProps.quote?.highPrice === nextProps.quote?.highPrice &&
-  previousProps.quote?.lowPrice === nextProps.quote?.lowPrice &&
-  previousProps.quote?.previousClose === nextProps.quote?.previousClose &&
-  previousProps.quote?.lastVolume === nextProps.quote?.lastVolume &&
-  previousProps.quote?.totalVolume === nextProps.quote?.totalVolume &&
-  previousProps.quote?.asOf === nextProps.quote?.asOf &&
-  previousProps.isShariahCompliant === nextProps.isShariahCompliant &&
-  previousProps.onPress === nextProps.onPress
-);
-
-function StockRowSkeleton() {
-  return (
-    <View className="h-[184px] rounded-2xl bg-brand-white px-5 pt-4 pb-5 shadow-md shadow-app-highlight/30 dark:shadow-none dark:border dark:border-app-highlightDark/25 dark:bg-brand-white/10">
-      <View className="flex-row items-start justify-between gap-3">
-        <View className="flex-1">
-          <View className="flex-row items-center gap-2">
-            <AppSkeletonBlock width={70} height={22} borderRadius={8} />
-            <AppSkeletonBlock width={28} height={16} borderRadius={8} />
-          </View>
-          <AppSkeletonBlock
-            className="mt-2"
-            width="78%"
-            height={12}
-            borderRadius={7}
-          />
-          <AppSkeletonBlock
-            className="mt-2"
-            width="56%"
-            height={10}
-            borderRadius={6}
-          />
-          <AppSkeletonBlock
-            className="mt-1.5"
-            width={72}
-            height={9}
-            borderRadius={6}
-          />
-        </View>
-
-        <View className="items-end">
-          <AppSkeletonBlock width={96} height={22} borderRadius={8} />
-          <AppSkeletonBlock
-            className="mt-2"
-            width={88}
-            height={12}
-            borderRadius={7}
-          />
-        </View>
-      </View>
-
-      <View className="mt-3 flex-row">
-        <View className="w-1/2 pr-2">
-          <AppSkeletonBlock width={38} height={10} borderRadius={6} />
-          <AppSkeletonBlock
-            className="mt-2"
-            width={72}
-            height={12}
-            borderRadius={7}
-          />
-          <AppSkeletonBlock
-            className="mt-2"
-            width={58}
-            height={10}
-            borderRadius={6}
-          />
-        </View>
-        <View className="w-1/2 pl-2">
-          <AppSkeletonBlock width={34} height={10} borderRadius={6} />
-          <AppSkeletonBlock
-            className="mt-2"
-            width={70}
-            height={12}
-            borderRadius={7}
-          />
-          <AppSkeletonBlock
-            className="mt-2"
-            width={56}
-            height={10}
-            borderRadius={6}
-          />
-        </View>
-      </View>
-
-      <View className="mt-2 flex-row items-center justify-between">
-        <AppSkeletonBlock width={78} height={10} borderRadius={6} />
-        <AppSkeletonBlock width={54} height={10} borderRadius={6} />
-      </View>
-    </View>
   );
 }
 
@@ -569,70 +262,129 @@ export default function StocksTabScreen() {
   );
 
   const loadIndexWeights = React.useCallback(async (forceLive = false) => {
-    const toWeightMap = (items: { symbol: string; idxWeightPct: number }[]) => {
+    const mergeConstituentWeights = (
+      groups: MarketIndexConstituent[][]
+    ): Record<string, number> => {
       const nextMap: Record<string, number> = {};
-      for (const item of items) {
-        const normalizedSymbol = item.symbol.trim().toUpperCase();
-        if (normalizedSymbol.length === 0 || !Number.isFinite(item.idxWeightPct)) {
-          continue;
+      for (const items of groups) {
+        for (const item of items) {
+          const normalizedSymbol = item.symbol.trim().toUpperCase();
+          if (normalizedSymbol.length === 0 || !Number.isFinite(item.idxWeightPct)) {
+            continue;
+          }
+          const existing = nextMap[normalizedSymbol];
+          if (existing === undefined || (existing === 0 && item.idxWeightPct > 0)) {
+            nextMap[normalizedSymbol] = item.idxWeightPct;
+          }
         }
-        nextMap[normalizedSymbol] = item.idxWeightPct;
       }
       return nextMap;
     };
 
-    const mergeWeightMaps = (
-      primaryItems: { symbol: string; idxWeightPct: number }[],
-      fallbackItems: { symbol: string; idxWeightPct: number }[]
+    const seedQuotesFromConstituents = (
+      groups: MarketIndexConstituent[][],
+      asOf: string | null,
+      source: "live" | "cache"
     ) => {
-      const merged = toWeightMap(fallbackItems);
-      const primary = toWeightMap(primaryItems);
-      return {
-        ...merged,
-        ...primary,
-      };
+      if (!isMountedRef.current) {
+        return;
+      }
+
+      const constituentBySymbol = new Map<string, MarketIndexConstituent>();
+      for (const items of groups) {
+        for (const item of items) {
+          const sym = item.symbol.trim().toUpperCase();
+          if (sym.length > 0 && item.current > 0 && !constituentBySymbol.has(sym)) {
+            constituentBySymbol.set(sym, item);
+          }
+        }
+      }
+
+      if (constituentBySymbol.size === 0) {
+        return;
+      }
+
+      setQuotesBySymbol((currentMap) => {
+        let changed = false;
+        const nextMap = { ...currentMap };
+        for (const [sym, item] of constituentBySymbol) {
+          const existing = nextMap[sym];
+          if (
+            existing &&
+            existing.source === "live" &&
+            !forceLive &&
+            existing.lastPrice > 0
+          ) {
+            continue;
+          }
+          const prevClose = item.ldcp > 0 ? item.ldcp : item.current - item.change;
+          const nextQuote: SymbolQuote = {
+            symbol: sym,
+            lastPrice: item.current,
+            previousClose: prevClose > 0 ? prevClose : item.current,
+            highPrice: Math.max(item.current, prevClose > 0 ? prevClose : item.current),
+            lowPrice: Math.min(item.current, prevClose > 0 ? prevClose : item.current),
+            change: item.change,
+            changePct: item.changePct,
+            lastVolume: item.volume,
+            totalVolume: item.volume,
+            asOf,
+            source,
+          };
+          if (
+            !existing ||
+            existing.lastPrice !== nextQuote.lastPrice ||
+            existing.change !== nextQuote.change ||
+            existing.totalVolume !== nextQuote.totalVolume
+          ) {
+            nextMap[sym] = nextQuote;
+            changed = true;
+          }
+        }
+        return changed ? nextMap : currentMap;
+      });
     };
 
     try {
-      const [cachedKse100Snapshot, cachedAllShareSnapshot] = await Promise.all([
-        getCachedMarketIndexConstituents("KSE100"),
-        getCachedMarketIndexConstituents("ALLSHR"),
-      ]);
-      const hasCachedKse100 = Boolean(
-        cachedKse100Snapshot && cachedKse100Snapshot.items.length > 0
-      );
-      const hasCachedAllShare = Boolean(
-        cachedAllShareSnapshot && cachedAllShareSnapshot.items.length > 0
-      );
-      if ((hasCachedKse100 || hasCachedAllShare) && isMountedRef.current) {
-        setWeightsBySymbol(
-          mergeWeightMaps(
-            cachedKse100Snapshot?.items ?? [],
-            cachedAllShareSnapshot?.items ?? []
-          )
+      const [cachedKse100Snapshot, cachedAllShareSnapshot, cachedKmiAllSnapshot] =
+        await Promise.all([
+          getCachedMarketIndexConstituents("KSE100"),
+          getCachedMarketIndexConstituents("ALLSHR"),
+          getCachedMarketIndexConstituents("KMIALLSHR"),
+        ]);
+
+      const cachedGroups = [
+        cachedKse100Snapshot?.items ?? [],
+        cachedAllShareSnapshot?.items ?? [],
+        cachedKmiAllSnapshot?.items ?? [],
+      ];
+      if (cachedGroups.some((items) => items.length > 0) && isMountedRef.current) {
+        setWeightsBySymbol(mergeConstituentWeights(cachedGroups));
+        seedQuotesFromConstituents(
+          cachedGroups,
+          cachedAllShareSnapshot?.asOf ?? cachedKse100Snapshot?.asOf ?? null,
+          "cache"
         );
       }
 
-      const [latestKse100Snapshot, latestAllShareSnapshot] = await Promise.all([
-        getLatestMarketIndexConstituents("KSE100", {
-          forceLive,
-        }),
-        getLatestMarketIndexConstituents("ALLSHR", {
-          forceLive,
-        }),
-      ]);
-      const hasLatestKse100 = Boolean(
-        latestKse100Snapshot && latestKse100Snapshot.items.length > 0
-      );
-      const hasLatestAllShare = Boolean(
-        latestAllShareSnapshot && latestAllShareSnapshot.items.length > 0
-      );
-      if ((hasLatestKse100 || hasLatestAllShare) && isMountedRef.current) {
-        setWeightsBySymbol(
-          mergeWeightMaps(
-            latestKse100Snapshot?.items ?? [],
-            latestAllShareSnapshot?.items ?? []
-          )
+      const [latestKse100Snapshot, latestAllShareSnapshot, latestKmiAllSnapshot] =
+        await Promise.all([
+          getLatestMarketIndexConstituents("KSE100", { forceLive }),
+          getLatestMarketIndexConstituents("ALLSHR", { forceLive }),
+          getLatestMarketIndexConstituents("KMIALLSHR", { forceLive }),
+        ]);
+
+      const latestGroups = [
+        latestKse100Snapshot?.items ?? [],
+        latestAllShareSnapshot?.items ?? [],
+        latestKmiAllSnapshot?.items ?? [],
+      ];
+      if (latestGroups.some((items) => items.length > 0) && isMountedRef.current) {
+        setWeightsBySymbol(mergeConstituentWeights(latestGroups));
+        seedQuotesFromConstituents(
+          latestGroups,
+          latestAllShareSnapshot?.asOf ?? latestKse100Snapshot?.asOf ?? null,
+          "live"
         );
       }
     } catch {
@@ -991,15 +743,23 @@ export default function StocksTabScreen() {
   }, [router]);
 
   const renderItem = React.useCallback(
-    ({ item }: { item: PsxSymbol }) => (
-      <StockRow
-        symbolItem={item}
-        quote={quotesBySymbol[item.symbol]}
-        weightPct={weightsBySymbol[item.symbol]}
-        isShariahCompliant={isShariahCompliantSymbol(item.symbol)}
-        onPress={handleOpenStockDetail}
-      />
-    ),
+    ({ item }: { item: PsxSymbol }) => {
+      const quote = quotesBySymbol[item.symbol];
+      return (
+        <StockConstituentCard
+          symbol={item.symbol}
+          name={item.name}
+          weightPct={weightsBySymbol[item.symbol]}
+          price={quote?.lastPrice}
+          change={quote?.change}
+          changePct={quote?.changePct}
+          volume={quote?.totalVolume ?? quote?.lastVolume}
+          isShariahCompliant={isShariahCompliantSymbol(item.symbol)}
+          isQuoteReady={Boolean(quote)}
+          onPress={handleOpenStockDetail}
+        />
+      );
+    },
     [
       handleOpenStockDetail,
       isShariahCompliantSymbol,
@@ -1048,7 +808,7 @@ export default function StocksTabScreen() {
           Stocks
         </Text>
         <Text className="mt-1 text-sm font-semibold text-app-text dark:text-app-textDark">
-          A-Z listing with high, low, total volume and live move
+          All PSX stocks with index weights, volume and live move
         </Text>
 
         <View className="mt-3 flex-row items-center gap-2">
@@ -1099,7 +859,7 @@ export default function StocksTabScreen() {
         {isBootstrapping ? (
           <View key="stocks-bootstrapping" className="gap-2">
             {Array.from({ length: stocksSkeletonRowCount }).map((_, index) => (
-              <StockRowSkeleton key={`stock-row-skeleton-${index}`} />
+              <StockConstituentCardSkeleton key={`stock-row-skeleton-${index}`} />
             ))}
           </View>
         ) : symbols.length === 0 ? (
@@ -1194,11 +954,6 @@ export default function StocksTabScreen() {
         windowSize={9}
         updateCellsBatchingPeriod={30}
         removeClippedSubviews
-        getItemLayout={(_, index) => ({
-          length: STOCK_ROW_HEIGHT + STOCK_ROW_SPACING,
-          offset: (STOCK_ROW_HEIGHT + STOCK_ROW_SPACING) * index,
-          index,
-        })}
         refreshControl={
           <RefreshControl
             refreshing={isRefreshing}
@@ -1270,7 +1025,7 @@ export default function StocksTabScreen() {
             </View>
 
             <Text className="mt-3 text-[10px] font-semibold text-app-text dark:text-app-textDark">
-              Weight source: KSE100 (primary), ALLSHR (fallback).
+              Weight source: KSE100 (primary), ALLSHR & KMIALLSHR (all stocks).
             </Text>
           </View>
         </BottomSheetView>

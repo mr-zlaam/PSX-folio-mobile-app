@@ -530,8 +530,11 @@ export default function MarketIndexScreen() {
 
     const firstPrice = chartSeries.points[0].price;
     const lastPrice = chartSeries.points[chartSeries.points.length - 1].price;
+    if (chartRange === "1D" && detail && detail.lastDayClose > 0) {
+      return lastPrice - detail.lastDayClose;
+    }
     return lastPrice - firstPrice;
-  }, [chartSeries.points]);
+  }, [chartRange, chartSeries.points, detail]);
 
   const chartLineColor = React.useMemo(() => {
     if (chartToneValue > 0) {
