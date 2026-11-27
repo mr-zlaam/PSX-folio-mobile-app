@@ -19,6 +19,7 @@ import { useBackgroundSyncIndicator } from "@/src/lib/use-background-sync-indica
 import {
   getCachedStockChartSeries,
   getLatestStockChartSeries,
+  getMemoryCachedStockChartSeries,
   getStockChartSeriesFallback,
   StockChartPoint,
   StockChartRange,
@@ -273,71 +274,56 @@ export default function MarketIndexScreen() {
   const [isChartLoading, setIsChartLoading] = React.useState(true);
   const [selectedChartPoint, setSelectedChartPoint] =
     React.useState<StockChartPoint | null>(null);
-  const refreshRequestIdRef = React.useRef(0);
+  const chartSeriesRef = React.useRef<StockChartSeries>(chartSeries);
+  chartSeriesRef.current = chartSeries;
+  const detailRequestIdRef = React.useRef(0);
+  const chartRequestIdRef = React.useRef(0);
   const {
     isBackgroundSyncing,
     beginBackgroundSync,
     endBackgroundSync,
   } = useBackgroundSyncIndicator();
 
-  const refreshSyncedIndexData = React.useCallback(
+  const refreshIndexDetail = React.useCallback(
     async (options?: {
-      range?: StockChartRange;
       showLoader?: boolean;
       forceLive?: boolean;
       preferCachedFirst?: boolean;
     }) => {
-      const targetRange = options?.range ?? chartRange;
       const showLoader = options?.showLoader ?? false;
       const forceLive = options?.forceLive ?? false;
       const preferCachedFirst = options?.preferCachedFirst ?? true;
-      const requestId = refreshRequestIdRef.current + 1;
-      refreshRequestIdRef.current = requestId;
+      const requestId = detailRequestIdRef.current + 1;
+      detailRequestIdRef.current = requestId;
       let didStartBackgroundSync = false;
 
       if (showLoader) {
         setIsInitialLoading(true);
-        setIsChartLoading(true);
       }
 
       try {
         if (normalizedCode.length === 0) {
-          if (requestId === refreshRequestIdRef.current) {
+          if (requestId === detailRequestIdRef.current) {
             setDetail(null);
-            setChartSeries(getStockChartSeriesFallback(targetRange));
           }
           return;
         }
 
         let hasPaintedCachedData = false;
         if (preferCachedFirst) {
-          const [cachedDetail, cachedSeries] = await Promise.all([
-            getCachedMarketIndexDetail(normalizedCode),
-            getCachedStockChartSeries(normalizedCode, targetRange),
-          ]);
-
-          if (requestId !== refreshRequestIdRef.current) {
+          const cachedDetail = await getCachedMarketIndexDetail(normalizedCode);
+          if (requestId !== detailRequestIdRef.current) {
             return;
           }
 
           const hasUsableCachedDetail = isUsableMarketIndexDetail(cachedDetail);
-          const hasUsableCachedSeries = cachedSeries.points.length >= 2;
-
           if (hasUsableCachedDetail && cachedDetail) {
             setDetail(cachedDetail);
             hasPaintedCachedData = true;
           }
 
-          if (cachedSeries.points.length > 0) {
-            setChartSeries(cachedSeries);
-          }
-
           if (showLoader && hasPaintedCachedData) {
             setIsInitialLoading(false);
-          }
-
-          if (showLoader && hasUsableCachedSeries) {
-            setIsChartLoading(false);
           }
         }
 
@@ -347,69 +333,151 @@ export default function MarketIndexScreen() {
           didStartBackgroundSync = true;
         }
 
-        const [latestDetail, latestSeries] = await Promise.all([
-          getLatestMarketIndexDetail(normalizedCode, {
-            forceLive,
-          }),
-          getLatestStockChartSeries(normalizedCode, targetRange, {
-            forceLive,
-          }),
-        ]);
+        const latestDetail = await getLatestMarketIndexDetail(normalizedCode, {
+          forceLive,
+        });
 
-        if (requestId !== refreshRequestIdRef.current) {
+        if (requestId !== detailRequestIdRef.current) {
           return;
         }
 
         if (latestDetail) {
           setDetail(latestDetail);
         }
-        setChartSeries(
-          latestSeries.points.length > 0
-            ? latestSeries
-            : getStockChartSeriesFallback(targetRange)
-        );
       } finally {
         if (didStartBackgroundSync) {
           endBackgroundSync();
         }
-        if (showLoader && requestId === refreshRequestIdRef.current) {
+        if (showLoader && requestId === detailRequestIdRef.current) {
           setIsInitialLoading(false);
+        }
+      }
+    },
+    [beginBackgroundSync, endBackgroundSync, normalizedCode]
+  );
+
+  const refreshChartSeries = React.useCallback(
+    async (
+      targetRange: StockChartRange,
+      options?: {
+        showLoader?: boolean;
+        forceLive?: boolean;
+        preferCachedFirst?: boolean;
+      }
+    ) => {
+      const showLoader = options?.showLoader ?? false;
+      const forceLive = options?.forceLive ?? false;
+      const preferCachedFirst = options?.preferCachedFirst ?? true;
+      const requestId = chartRequestIdRef.current + 1;
+      chartRequestIdRef.current = requestId;
+      let didStartBackgroundSync = false;
+
+      if (normalizedCode.length === 0) {
+        setChartSeries(getStockChartSeriesFallback(targetRange));
+        setIsChartLoading(false);
+        return;
+      }
+
+      const memSeries = preferCachedFirst
+        ? getMemoryCachedStockChartSeries(normalizedCode, targetRange)
+        : null;
+      const hasMemSeries = Boolean(memSeries && memSeries.points.length >= 2);
+      if (memSeries && hasMemSeries) {
+        setChartSeries(memSeries);
+        setIsChartLoading(false);
+      } else if (showLoader && chartSeriesRef.current.points.length < 2) {
+        setIsChartLoading(true);
+      }
+
+      try {
+        let hasUsableCachedSeries = hasMemSeries;
+        if (!hasMemSeries && preferCachedFirst) {
+          const cachedSeries = await getCachedStockChartSeries(
+            normalizedCode,
+            targetRange
+          );
+          if (requestId !== chartRequestIdRef.current) {
+            return;
+          }
+
+          hasUsableCachedSeries = cachedSeries.points.length >= 2;
+          if (hasUsableCachedSeries) {
+            setChartSeries(cachedSeries);
+            if (showLoader) {
+              setIsChartLoading(false);
+            }
+          }
+        }
+
+        if (!showLoader || hasUsableCachedSeries) {
+          beginBackgroundSync();
+          didStartBackgroundSync = true;
+        }
+
+        const latestSeries = await getLatestStockChartSeries(
+          normalizedCode,
+          targetRange,
+          { forceLive }
+        );
+
+        if (requestId !== chartRequestIdRef.current) {
+          return;
+        }
+
+        if (latestSeries.points.length >= 2) {
+          setChartSeries(latestSeries);
+        } else if (!hasUsableCachedSeries) {
+          setChartSeries(getStockChartSeriesFallback(targetRange));
+        }
+      } finally {
+        if (didStartBackgroundSync) {
+          endBackgroundSync();
+        }
+        if (showLoader && requestId === chartRequestIdRef.current) {
           setIsChartLoading(false);
         }
       }
     },
-    [
-      beginBackgroundSync,
-      chartRange,
-      endBackgroundSync,
-      normalizedCode,
-    ]
+    [beginBackgroundSync, endBackgroundSync, normalizedCode]
   );
 
   React.useEffect(() => {
-    setSelectedChartPoint(null);
-    void refreshSyncedIndexData({
-      range: chartRange,
+    void refreshIndexDetail({
       showLoader: true,
       forceLive: true,
       preferCachedFirst: true,
     });
-  }, [chartRange, normalizedCode, refreshSyncedIndexData]);
+  }, [normalizedCode, refreshIndexDetail]);
+
+  React.useEffect(() => {
+    setSelectedChartPoint(null);
+    void refreshChartSeries(chartRange, {
+      showLoader: chartSeriesRef.current.points.length < 2,
+      forceLive: false,
+      preferCachedFirst: true,
+    });
+  }, [chartRange, normalizedCode, refreshChartSeries]);
 
   React.useEffect(() => {
     const intervalId = setInterval(() => {
-      void refreshSyncedIndexData({
-        range: chartRange,
-        showLoader: false,
-        forceLive: true,
-        preferCachedFirst: false,
-      });
+      void Promise.allSettled([
+        refreshIndexDetail({
+          showLoader: false,
+          forceLive: true,
+          preferCachedFirst: false,
+        }),
+        refreshChartSeries(chartRange, {
+          showLoader: false,
+          forceLive: true,
+          preferCachedFirst: false,
+        }),
+      ]);
     }, MARKET_DETAIL_REFRESH_INTERVAL_MS);
 
     return () => {
       clearInterval(intervalId);
     };
-  }, [chartRange, normalizedCode, refreshSyncedIndexData]);
+  }, [chartRange, normalizedCode, refreshChartSeries, refreshIndexDetail]);
 
   const openIndexSheet = React.useCallback(() => {
     indexSheetRef.current?.present();
@@ -438,16 +506,22 @@ export default function MarketIndexScreen() {
   const handlePullToRefresh = React.useCallback(async () => {
     setIsRefreshing(true);
     try {
-      await refreshSyncedIndexData({
-        range: chartRange,
-        showLoader: false,
-        forceLive: true,
-        preferCachedFirst: false,
-      });
+      await Promise.all([
+        refreshIndexDetail({
+          showLoader: false,
+          forceLive: true,
+          preferCachedFirst: false,
+        }),
+        refreshChartSeries(chartRange, {
+          showLoader: false,
+          forceLive: true,
+          preferCachedFirst: false,
+        }),
+      ]);
     } finally {
       setIsRefreshing(false);
     }
-  }, [chartRange, refreshSyncedIndexData]);
+  }, [chartRange, refreshChartSeries, refreshIndexDetail]);
 
   const chartToneValue = React.useMemo(() => {
     if (chartSeries.points.length < 2) {
@@ -692,12 +766,7 @@ export default function MarketIndexScreen() {
                   </View>
                 ) : null}
 
-                <View
-                  className="mt-4"
-                  style={{
-                    opacity: isBackgroundSyncing && !isChartLoading ? 0.72 : 1,
-                  }}
-                >
+                <View className="mt-4">
                   {isChartLoading ? (
                     <AppChartSkeleton />
                   ) : (

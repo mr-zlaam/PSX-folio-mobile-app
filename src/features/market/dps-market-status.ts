@@ -1,6 +1,6 @@
 import * as FileSystem from "expo-file-system/legacy";
 import { getMemoryCache, setMemoryCache } from "@/src/lib/memory-cache";
-import { ingestPsxHtml } from "@/src/lib/psx-client";
+import { ingestPsxHtml, PSX_BROWSER_HEADERS } from "@/src/lib/psx-client";
 
 type DpsMarketStatusSource = "live" | "cache" | "fallback";
 
@@ -307,6 +307,7 @@ function parseLiveSnapshotFromHtml(html: string): DpsMarketStatusSnapshot | null
 async function fetchLiveMarketStatus(): Promise<DpsMarketStatusSnapshot> {
   const response = await fetch(DPS_HOME_URL, {
     headers: {
+      ...PSX_BROWSER_HEADERS,
       Accept: "text/html",
     },
   });

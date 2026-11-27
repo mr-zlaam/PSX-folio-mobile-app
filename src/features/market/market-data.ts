@@ -7,6 +7,7 @@ import {
   getAggregateMarketActivityFallback,
   ingestPsxHtml,
   parseConstituentsFromHtml,
+  PSX_BROWSER_HEADERS,
 } from "@/src/lib/psx-client";
 
 export type MarketEndpointType = "int" | "eod";
@@ -686,6 +687,7 @@ async function fetchConstituentRowsFromApi(
   const endpointUrl = `${PSX_INDICES_BASE_URL}/${encodeURIComponent(endpointCode)}`;
   const response = await fetch(endpointUrl, {
     headers: {
+      ...PSX_BROWSER_HEADERS,
       Accept: "text/html",
     },
   });

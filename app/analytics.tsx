@@ -27,6 +27,7 @@ import { subscribeToTradeMutations } from "@/src/features/trade/trade-events";
 import {
   getCachedStockChartSeries,
   getLatestStockChartSeries,
+  getMemoryCachedStockChartSeries,
   getStockChartSeriesFallback,
   StockChartPoint,
   StockChartRange,
@@ -597,6 +598,14 @@ export default function AnalyticsScreen() {
     const forceLive = options?.forceLive ?? false;
     const stockRange = mapAnalyticsRangeToStockRange(trendRange);
     let didStartBackgroundSync = false;
+
+    const memComparison = getMemoryCachedStockChartSeries(
+      comparisonIndexCode,
+      stockRange
+    );
+    if (memComparison) {
+      setComparisonSeries(memComparison);
+    }
 
     try {
       const [cachedSnapshot, cachedComparison] = await Promise.all([

@@ -24,6 +24,52 @@ type IntradayRow = [number, number, number];
 type EodRow = [number, number, number, number];
 
 const CHART_CACHE_VERSION = 2;
+const MEMORY_ROWS_TTL_MS = 5 * 60 * 1000;
+const FRESH_LIVE_ROWS_TTL_MS = 60 * 1000;
+
+type MemoryCacheEntry<T> = {
+  rows: T[];
+  updatedAt: number;
+  source: "live" | "cache";
+};
+
+const intradayRowsMemoryCache = new Map<string, MemoryCacheEntry<IntradayRow>>();
+const eodRowsMemoryCache = new Map<string, MemoryCacheEntry<EodRow>>();
+
+function getValidMemoryEntry<T>(
+  cache: Map<string, MemoryCacheEntry<T>>,
+  normalizedSymbol: string
+): MemoryCacheEntry<T> | null {
+  const entry = cache.get(normalizedSymbol);
+  if (!entry) {
+    return null;
+  }
+  if (Date.now() - entry.updatedAt > MEMORY_ROWS_TTL_MS) {
+    cache.delete(normalizedSymbol);
+    return null;
+  }
+  return entry;
+}
+
+function setMemoryEntry<T>(
+  cache: Map<string, MemoryCacheEntry<T>>,
+  normalizedSymbol: string,
+  rows: T[],
+  source: "live" | "cache"
+): void {
+  if (rows.length === 0) {
+    return;
+  }
+  const existing = getValidMemoryEntry(cache, normalizedSymbol);
+  if (source === "cache" && existing && existing.source === "live") {
+    return;
+  }
+  cache.set(normalizedSymbol, {
+    rows,
+    updatedAt: Date.now(),
+    source,
+  });
+}
 
 type CacheSnapshot<T> = {
   cacheVersion?: number;
@@ -156,16 +202,47 @@ async function writeRowsToCache<T>(
 }
 
 async function getCachedIntradayRows(symbol: string): Promise<IntradayRow[]> {
+  const normalizedSymbol = symbol.trim().toUpperCase();
+  if (normalizedSymbol.length === 0) {
+    return [];
+  }
+
+  const memoryEntry = getValidMemoryEntry(intradayRowsMemoryCache, normalizedSymbol);
+  if (memoryEntry) {
+    return memoryEntry.rows;
+  }
+
   const rows = await readRowsFromCache(
-    getIntradayCacheFileUri(symbol),
+    getIntradayCacheFileUri(normalizedSymbol),
     normalizeIntradayRows
   );
-  return rows ?? [];
+  if (rows && rows.length > 0) {
+    setMemoryEntry(intradayRowsMemoryCache, normalizedSymbol, rows, "cache");
+    return rows;
+  }
+  return [];
 }
 
 async function getCachedEodRows(symbol: string): Promise<EodRow[]> {
-  const rows = await readRowsFromCache(getEodCacheFileUri(symbol), normalizeEodRows);
-  return rows ?? [];
+  const normalizedSymbol = symbol.trim().toUpperCase();
+  if (normalizedSymbol.length === 0) {
+    return [];
+  }
+
+  const memoryEntry = getValidMemoryEntry(eodRowsMemoryCache, normalizedSymbol);
+  if (memoryEntry) {
+    return memoryEntry.rows;
+  }
+
+  const rows = await readRowsFromCache(
+    getEodCacheFileUri(normalizedSymbol),
+    normalizeEodRows
+  );
+  if (rows && rows.length > 0) {
+    setMemoryEntry(eodRowsMemoryCache, normalizedSymbol, rows, "cache");
+    return rows;
+  }
+  return [];
 }
 
 async function getLatestIntradayRows(symbol: string): Promise<IntradayRow[]> {
@@ -176,6 +253,7 @@ async function getLatestIntradayRows(symbol: string): Promise<IntradayRow[]> {
     throw new Error(`Intraday API returned empty rows for ${normalizedSymbol}`);
   }
 
+  setMemoryEntry(intradayRowsMemoryCache, normalizedSymbol, rows, "live");
   await writeRowsToCache(getIntradayCacheFileUri(normalizedSymbol), rows);
   return rows;
 }
@@ -188,6 +266,7 @@ async function getLatestEodRows(symbol: string): Promise<EodRow[]> {
     throw new Error(`EOD API returned empty rows for ${normalizedSymbol}`);
   }
 
+  setMemoryEntry(eodRowsMemoryCache, normalizedSymbol, rows, "live");
   await writeRowsToCache(getEodCacheFileUri(normalizedSymbol), rows);
   return rows;
 }
@@ -375,6 +454,43 @@ export function getStockChartSeriesFallback(range: StockChartRange): StockChartS
   };
 }
 
+export function getMemoryCachedStockChartSeries(
+  symbol: string,
+  range: StockChartRange
+): StockChartSeries | null {
+  const normalizedSymbol = symbol.trim().toUpperCase();
+  if (normalizedSymbol.length === 0) {
+    return null;
+  }
+
+  const intradayEntry = getValidMemoryEntry(
+    intradayRowsMemoryCache,
+    normalizedSymbol
+  );
+  const eodEntry = getValidMemoryEntry(eodRowsMemoryCache, normalizedSymbol);
+
+  if (range === "1D") {
+    if (!intradayEntry && !eodEntry) {
+      return null;
+    }
+  } else if (!eodEntry) {
+    return null;
+  }
+
+  const source =
+    range === "1D"
+      ? (intradayEntry ?? eodEntry)?.source ?? "cache"
+      : eodEntry?.source ?? "cache";
+
+  const series = buildSeriesFromRows(
+    range,
+    intradayEntry?.rows ?? [],
+    eodEntry?.rows ?? [],
+    source
+  );
+  return series.points.length >= 2 ? series : null;
+}
+
 export async function getCachedStockChartSeries(
   symbol: string,
   range: StockChartRange
@@ -395,12 +511,44 @@ export async function getLatestStockChartSeries(
     forceLive?: boolean;
   }
 ): Promise<StockChartSeries> {
+  const normalizedSymbol = symbol.trim().toUpperCase();
+  const forceLive = options?.forceLive === true;
+
+  if (!forceLive && normalizedSymbol.length > 0) {
+    const intradayEntry = getValidMemoryEntry(
+      intradayRowsMemoryCache,
+      normalizedSymbol
+    );
+    const eodEntry = getValidMemoryEntry(eodRowsMemoryCache, normalizedSymbol);
+    const now = Date.now();
+    const isFreshIntraday =
+      intradayEntry !== null &&
+      intradayEntry.source === "live" &&
+      now - intradayEntry.updatedAt < FRESH_LIVE_ROWS_TTL_MS;
+    const isFreshEod =
+      eodEntry !== null &&
+      eodEntry.source === "live" &&
+      now - eodEntry.updatedAt < FRESH_LIVE_ROWS_TTL_MS;
+
+    if (range === "1D" ? isFreshIntraday : isFreshEod) {
+      const freshSeries = buildSeriesFromRows(
+        range,
+        intradayEntry?.rows ?? [],
+        eodEntry?.rows ?? [],
+        "live"
+      );
+      if (freshSeries.points.length >= 2) {
+        return freshSeries;
+      }
+    }
+  }
+
   const cachedSeries = await getCachedStockChartSeries(symbol, range);
   const hasUsableCachedSeries = cachedSeries.points.length > 0;
   const shouldReturnCachedSeries = await shouldUseCachedChartSeries({
     asOf: cachedSeries.asOf,
     hasUsableCache: hasUsableCachedSeries,
-    forceLive: options?.forceLive === true,
+    forceLive,
   });
   if (shouldReturnCachedSeries) {
     return cachedSeries;
@@ -419,6 +567,18 @@ export async function getLatestStockChartSeries(
       }
     } else {
       const latestEodRows = await getLatestEodRows(symbol);
+      const intradayEntry =
+        normalizedSymbol.length > 0
+          ? getValidMemoryEntry(intradayRowsMemoryCache, normalizedSymbol)
+          : null;
+      const hasFreshIntraday =
+        intradayEntry !== null &&
+        intradayEntry.source === "live" &&
+        Date.now() - intradayEntry.updatedAt < FRESH_LIVE_ROWS_TTL_MS;
+      if (!hasFreshIntraday && normalizedSymbol.length > 0) {
+        void getLatestIntradayRows(normalizedSymbol).catch(() => {});
+      }
+
       const series = buildSeriesFromRows(range, [], latestEodRows, "live");
       if (series.points.length > 0) {
         return series;

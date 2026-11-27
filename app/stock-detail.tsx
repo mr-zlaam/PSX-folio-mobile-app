@@ -33,6 +33,7 @@ import {
 import {
   getCachedStockChartSeries,
   getLatestStockChartSeries,
+  getMemoryCachedStockChartSeries,
   getStockChartSeriesFallback,
   StockChartPoint,
   StockChartRange,
@@ -942,34 +943,53 @@ export default function StockDetailScreen() {
     [beginBackgroundSync, endBackgroundSync, normalizedSymbol]
   );
 
+  const hasChartPointsRef = React.useRef(false);
+  hasChartPointsRef.current = chartSeries.points.length >= 2;
+
   const refreshChart = React.useCallback(
     async (range: StockChartRange, showLoader = false, forceLive = false) => {
       const requestId = chartRequestIdRef.current + 1;
       chartRequestIdRef.current = requestId;
       let didStartBackgroundSync = false;
 
-      if (showLoader) {
+      if (normalizedSymbol.length === 0) {
+        if (requestId === chartRequestIdRef.current) {
+          setChartSeries(getStockChartSeriesFallback(range));
+          setIsChartLoading(false);
+        }
+        return;
+      }
+
+      const memSeries = getMemoryCachedStockChartSeries(normalizedSymbol, range);
+      const hasMemSeries = Boolean(memSeries && memSeries.points.length >= 2);
+      if (memSeries && hasMemSeries) {
+        setChartSeries(memSeries);
+        setIsChartLoading(false);
+      } else if (showLoader && !hasChartPointsRef.current) {
         setIsChartLoading(true);
       }
 
       try {
-        if (normalizedSymbol.length === 0) {
-          if (requestId === chartRequestIdRef.current) {
-            setChartSeries(getStockChartSeriesFallback(range));
+        let hasUsableCachedSeries = hasMemSeries;
+        if (!hasMemSeries) {
+          const cachedSeries = await getCachedStockChartSeries(
+            normalizedSymbol,
+            range
+          );
+          if (requestId !== chartRequestIdRef.current) {
+            return;
           }
-          return;
+
+          hasUsableCachedSeries = cachedSeries.points.length >= 2;
+          if (hasUsableCachedSeries) {
+            setChartSeries(cachedSeries);
+            if (showLoader) {
+              setIsChartLoading(false);
+            }
+          }
         }
 
-        const cachedSeries = await getCachedStockChartSeries(normalizedSymbol, range);
-        const hasUsableCachedSeries = cachedSeries.points.length >= 2;
-        if (requestId === chartRequestIdRef.current) {
-          setChartSeries(cachedSeries);
-          if (showLoader && hasUsableCachedSeries) {
-            setIsChartLoading(false);
-          }
-        }
-
-        if (hasUsableCachedSeries && !showLoader) {
+        if (hasUsableCachedSeries) {
           beginBackgroundSync();
           didStartBackgroundSync = true;
         }
@@ -978,7 +998,11 @@ export default function StockDetailScreen() {
           forceLive,
         });
         if (requestId === chartRequestIdRef.current) {
-          setChartSeries(latestSeries);
+          if (latestSeries.points.length >= 2) {
+            setChartSeries(latestSeries);
+          } else if (!hasUsableCachedSeries) {
+            setChartSeries(latestSeries);
+          }
         }
       } finally {
         if (didStartBackgroundSync) {
@@ -1089,7 +1113,7 @@ export default function StockDetailScreen() {
 
   React.useEffect(() => {
     setSelectedChartPoint(null);
-    void refreshChart(chartRange, true, true);
+    void refreshChart(chartRange, !hasChartPointsRef.current, false);
   }, [chartRange, refreshChart]);
 
   React.useEffect(() => {
@@ -1498,12 +1522,7 @@ export default function StockDetailScreen() {
                   />
                 </View>
 
-                <View
-                  className="mt-4"
-                  style={{
-                    opacity: isBackgroundSyncing && !isChartLoading ? 0.72 : 1,
-                  }}
-                >
+                <View className="mt-4">
                   {isChartLoading ? (
                     <AppChartSkeleton height={170} />
                   ) : (

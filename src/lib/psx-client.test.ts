@@ -55,6 +55,8 @@ describe("psx-client", () => {
     expect(result.data).toHaveLength(2);
     expect(seenHeaders).toHaveLength(1);
     expect(seenHeaders[0]?.["X-Req-Id"]).toBe("tok-123");
+    expect(seenHeaders[0]?.["User-Agent"]).toContain("Mozilla/5.0");
+    expect(seenHeaders[0]?.Referer).toBe("https://dps.psx.com.pk/");
   });
 
   it("retries once with a refreshed X-Req-Id when PSX returns 404 HTML for a stale token", async () => {

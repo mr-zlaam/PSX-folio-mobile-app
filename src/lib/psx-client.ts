@@ -7,6 +7,13 @@ const PSX_EOD_BASE_URL = `${PSX_BASE_URL}/timeseries/eod`;
 const PSX_INDICES_BASE_URL = `${PSX_BASE_URL}/indices`;
 const PSX_COMPANY_BASE_URL = `${PSX_BASE_URL}/company`;
 
+export const PSX_BROWSER_HEADERS: Readonly<Record<string, string>> = {
+  "User-Agent":
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
+  "Accept-Language": "en-US,en;q=0.9",
+  Referer: "https://dps.psx.com.pk/",
+};
+
 const DEFAULT_TIMEOUT_MS = 15_000;
 const PSX_JSON_TIMEOUT_MS = 15_000;
 const SESSION_TTL_MS = 5 * 60 * 1000;
@@ -268,6 +275,7 @@ async function ensurePsxSession(forceRefresh = false): Promise<string | null> {
     try {
       const response = await fetchWithTimeout(PSX_HOME_URL, {
         headers: {
+          ...PSX_BROWSER_HEADERS,
           Accept: "text/html",
         },
       });
@@ -311,6 +319,7 @@ export async function psxFetchJson<T>(
     reqId: string
   ): Promise<{ ok: true; data: T } | { ok: false }> => {
     const headers: Record<string, string> = {
+      ...PSX_BROWSER_HEADERS,
       Accept: "application/json, text/javascript, */*; q=0.01",
       "X-Requested-With": "XMLHttpRequest",
       "X-Req-Id": reqId,
@@ -573,6 +582,7 @@ async function ensureConstituentQuotesLoaded(
       try {
         const response = await fetchWithTimeout(PSX_MARKET_WATCH_URL, {
           headers: {
+            ...PSX_BROWSER_HEADERS,
             Accept: "text/html",
           },
         });
@@ -596,6 +606,7 @@ async function ensureConstituentQuotesLoaded(
           `${PSX_INDICES_BASE_URL}/${encodeURIComponent(code)}`,
           {
             headers: {
+              ...PSX_BROWSER_HEADERS,
               Accept: "text/html",
             },
           }
@@ -680,6 +691,7 @@ async function fetchCompanyQuoteFromHtml(symbol: string): Promise<{
       `${PSX_COMPANY_BASE_URL}/${encodeURIComponent(normalizedSymbol)}`,
       {
         headers: {
+          ...PSX_BROWSER_HEADERS,
           Accept: "text/html",
         },
       }
