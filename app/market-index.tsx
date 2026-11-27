@@ -15,6 +15,7 @@ import {
   MarketIndexDetailSnapshot,
 } from "@/src/features/market/market-data";
 import {
+  areStockChartSeriesEqual,
   getCachedStockChartSeries,
   getLatestStockChartSeries,
   getMemoryCachedStockChartSeries,
@@ -275,6 +276,7 @@ export default function MarketIndexScreen() {
     React.useState<StockChartPoint | null>(null);
   const detailRequestIdRef = React.useRef(0);
   const chartRequestIdRef = React.useRef(0);
+  const displayedChartCodeRef = React.useRef<string>("");
   const activeDetail = React.useMemo(
     () =>
       detail && detail.snapshot.code.trim().toUpperCase() === normalizedCode
@@ -358,6 +360,7 @@ export default function MarketIndexScreen() {
       chartRequestIdRef.current = requestId;
 
       if (normalizedCode.length === 0) {
+        displayedChartCodeRef.current = "";
         setChartSeries(getStockChartSeriesFallback(targetRange));
         setIsChartLoading(false);
         return;
@@ -368,9 +371,14 @@ export default function MarketIndexScreen() {
         : null;
       const hasMemSeries = Boolean(memSeries && memSeries.points.length >= 2);
       if (memSeries && hasMemSeries) {
-        setChartSeries(memSeries);
+        displayedChartCodeRef.current = normalizedCode;
+        setChartSeries((previousSeries) =>
+          areStockChartSeriesEqual(previousSeries, memSeries)
+            ? previousSeries
+            : memSeries
+        );
         setIsChartLoading(false);
-      } else if (showLoader) {
+      } else if (showLoader && displayedChartCodeRef.current !== normalizedCode) {
         setIsChartLoading(true);
       }
 
@@ -387,7 +395,12 @@ export default function MarketIndexScreen() {
 
           hasUsableCachedSeries = cachedSeries.points.length >= 2;
           if (hasUsableCachedSeries) {
-            setChartSeries(cachedSeries);
+            displayedChartCodeRef.current = normalizedCode;
+            setChartSeries((previousSeries) =>
+              areStockChartSeriesEqual(previousSeries, cachedSeries)
+                ? previousSeries
+                : cachedSeries
+            );
             if (showLoader) {
               setIsChartLoading(false);
             }
@@ -405,8 +418,17 @@ export default function MarketIndexScreen() {
         }
 
         if (latestSeries.points.length >= 2) {
-          setChartSeries(latestSeries);
-        } else if (!hasUsableCachedSeries) {
+          displayedChartCodeRef.current = normalizedCode;
+          setChartSeries((previousSeries) =>
+            areStockChartSeriesEqual(previousSeries, latestSeries)
+              ? previousSeries
+              : latestSeries
+          );
+        } else if (
+          !hasUsableCachedSeries &&
+          displayedChartCodeRef.current !== normalizedCode
+        ) {
+          displayedChartCodeRef.current = "";
           setChartSeries(getStockChartSeriesFallback(targetRange));
         }
       } finally {
@@ -466,6 +488,7 @@ export default function MarketIndexScreen() {
     (code: string) => {
       indexSheetRef.current?.dismiss();
       if (code.trim().toUpperCase() !== normalizedCode) {
+        displayedChartCodeRef.current = "";
         setDetail(null);
         setIsInitialLoading(true);
         setSelectedChartPoint(null);

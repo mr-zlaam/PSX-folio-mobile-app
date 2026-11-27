@@ -86,6 +86,24 @@ export function interpolateNumberArray(
   return result;
 }
 
+export function areNumberArraysClose(
+  first: readonly number[],
+  second: readonly number[],
+  epsilon = 0.05
+): boolean {
+  if (first.length !== second.length) {
+    return false;
+  }
+
+  for (let index = 0; index < first.length; index += 1) {
+    if (Math.abs((first[index] ?? 0) - (second[index] ?? 0)) > epsilon) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 export function buildMorphLinearPath(
   fromYs: readonly number[],
   toYs: readonly number[],

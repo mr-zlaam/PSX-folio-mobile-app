@@ -1,6 +1,7 @@
 import React from "react";
 import { LayoutChangeEvent, PanResponder, Text, View } from "react-native";
 import Animated, {
+  cancelAnimation,
   Easing,
   interpolateColor,
   useAnimatedProps,
@@ -9,6 +10,7 @@ import Animated, {
 } from "react-native-reanimated";
 import Svg, { Circle, Line, Path, type PathProps } from "react-native-svg";
 import {
+  areNumberArraysClose,
   buildMorphCurvedPath,
   buildMorphLinearPath,
   interpolateNumberArray,
@@ -89,64 +91,6 @@ function clamp(value: number, minValue: number, maxValue: number): number {
   return Math.min(maxValue, Math.max(minValue, value));
 }
 
-function buildLinearPath(coordinates: ChartCoordinate[]): string {
-  if (coordinates.length === 0) {
-    return "";
-  }
-
-  let path = `M ${coordinates[0]!.x.toFixed(2)} ${coordinates[0]!.y.toFixed(2)}`;
-  for (let index = 1; index < coordinates.length; index += 1) {
-    const point = coordinates[index]!;
-    path += ` L ${point.x.toFixed(2)} ${point.y.toFixed(2)}`;
-  }
-
-  return path;
-}
-
-function buildCurvedPath(
-  coordinates: ChartCoordinate[],
-  tension = 0.85
-): string {
-  if (coordinates.length === 0) {
-    return "";
-  }
-
-  if (coordinates.length === 1) {
-    const point = coordinates[0]!;
-    return `M ${point.x.toFixed(2)} ${point.y.toFixed(2)}`;
-  }
-
-  if (coordinates.length === 2) {
-    const first = coordinates[0]!;
-    const second = coordinates[1]!;
-    return `M ${first.x.toFixed(2)} ${first.y.toFixed(2)} L ${second.x.toFixed(
-      2
-    )} ${second.y.toFixed(2)}`;
-  }
-
-  let path = `M ${coordinates[0]!.x.toFixed(2)} ${coordinates[0]!.y.toFixed(2)}`;
-
-  for (let index = 0; index < coordinates.length - 1; index += 1) {
-    const point0 = coordinates[index - 1] ?? coordinates[index]!;
-    const point1 = coordinates[index]!;
-    const point2 = coordinates[index + 1]!;
-    const point3 = coordinates[index + 2] ?? point2;
-
-    const controlPoint1X = point1.x + ((point2.x - point0.x) * tension) / 6;
-    const controlPoint1Y = point1.y + ((point2.y - point0.y) * tension) / 6;
-    const controlPoint2X = point2.x - ((point3.x - point1.x) * tension) / 6;
-    const controlPoint2Y = point2.y - ((point3.y - point1.y) * tension) / 6;
-
-    path += ` C ${controlPoint1X.toFixed(2)} ${controlPoint1Y.toFixed(
-      2
-    )}, ${controlPoint2X.toFixed(2)} ${controlPoint2Y.toFixed(
-      2
-    )}, ${point2.x.toFixed(2)} ${point2.y.toFixed(2)}`;
-  }
-
-  return path;
-}
-
 function findSelectedPointAtX(
   chartCoordinates: ChartCoordinate[],
   clampedX: number
@@ -213,12 +157,19 @@ export default function StockLineChart({
     callback: undefined,
   });
 
-  const handleLayout = React.useCallback((event: LayoutChangeEvent) => {
-    const nextWidth = event.nativeEvent.layout.width;
-    setWidth((previousWidth) =>
-      previousWidth === nextWidth ? previousWidth : nextWidth
-    );
-  }, []);
+  const chartWidthSV = useSharedValue(0);
+  const curvedSV = useSharedValue(curved);
+
+  const handleLayout = React.useCallback(
+    (event: LayoutChangeEvent) => {
+      const nextWidth = event.nativeEvent.layout.width;
+      chartWidthSV.value = Math.max(nextWidth - CHART_HORIZONTAL_PADDING * 2, 0);
+      setWidth((previousWidth) =>
+        previousWidth === nextWidth ? previousWidth : nextWidth
+      );
+    },
+    [chartWidthSV]
+  );
 
   const chartWidth = React.useMemo(
     () => Math.max(width - CHART_HORIZONTAL_PADDING * 2, 0),
@@ -270,51 +221,70 @@ export default function StockLineChart({
     ]
   );
 
-  const linearPrimaryPath = React.useMemo(
-    () => buildLinearPath(chartCoordinates),
-    [chartCoordinates]
-  );
+  const nextPrimaryYs = React.useMemo(() => {
+    if (points.length < 2) {
+      return [];
+    }
+    return resampleChartYs(
+      points.map((point) => point.price),
+      chartValueDomain.minPrice,
+      chartValueDomain.maxPrice,
+      height,
+      CHART_VERTICAL_PADDING
+    );
+  }, [chartValueDomain.maxPrice, chartValueDomain.minPrice, height, points]);
 
-  const linearSecondaryPath = React.useMemo(
-    () => buildLinearPath(secondaryChartCoordinates),
-    [secondaryChartCoordinates]
-  );
+  const resolvedSecondaryColor = secondaryLineColor ?? lineColor;
+  const nextSecondaryYs = React.useMemo(() => {
+    if (secondaryPoints.length < 2) {
+      return [];
+    }
+    return resampleChartYs(
+      secondaryPoints.map((point) => point.price),
+      chartValueDomain.minPrice,
+      chartValueDomain.maxPrice,
+      height,
+      CHART_VERTICAL_PADDING
+    );
+  }, [
+    chartValueDomain.maxPrice,
+    chartValueDomain.minPrice,
+    height,
+    secondaryPoints,
+  ]);
 
-  const curvedPrimaryPath = React.useMemo(
-    () => buildCurvedPath(chartCoordinates),
-    [chartCoordinates]
-  );
-
-  const curvedSecondaryPath = React.useMemo(
-    () => buildCurvedPath(secondaryChartCoordinates),
-    [secondaryChartCoordinates]
-  );
-
-  const chartWidthSV = useSharedValue(0);
-  const curvedSV = useSharedValue(curved);
-
-  const primaryFromYs = useSharedValue<number[]>([]);
-  const primaryToYs = useSharedValue<number[]>([]);
+  const primaryFromYs = useSharedValue<number[]>(nextPrimaryYs);
+  const primaryToYs = useSharedValue<number[]>(nextPrimaryYs);
   const primaryProgress = useSharedValue(1);
   const primaryFromColor = useSharedValue(lineColor);
   const primaryToColor = useSharedValue(lineColor);
+  const lastPrimaryTargetRef = React.useRef<{ ys: number[]; color: string }>({
+    ys: nextPrimaryYs,
+    color: lineColor,
+  });
 
-  const secondaryFromYs = useSharedValue<number[]>([]);
-  const secondaryToYs = useSharedValue<number[]>([]);
+  const secondaryFromYs = useSharedValue<number[]>(nextSecondaryYs);
+  const secondaryToYs = useSharedValue<number[]>(nextSecondaryYs);
   const secondaryProgress = useSharedValue(1);
-  const secondaryFromColor = useSharedValue(secondaryLineColor ?? lineColor);
-  const secondaryToColor = useSharedValue(secondaryLineColor ?? lineColor);
+  const secondaryFromColor = useSharedValue(resolvedSecondaryColor);
+  const secondaryToColor = useSharedValue(resolvedSecondaryColor);
+  const lastSecondaryTargetRef = React.useRef<{ ys: number[]; color: string }>({
+    ys: nextSecondaryYs,
+    color: resolvedSecondaryColor,
+  });
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     chartWidthSV.value = chartWidth;
   }, [chartWidth, chartWidthSV]);
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     curvedSV.value = curved;
   }, [curved, curvedSV]);
 
-  React.useEffect(() => {
-    if (points.length < 2) {
+  React.useLayoutEffect(() => {
+    if (nextPrimaryYs.length < 2) {
+      cancelAnimation(primaryProgress);
+      lastPrimaryTargetRef.current = { ys: [], color: lineColor };
       primaryFromYs.value = [];
       primaryToYs.value = [];
       primaryProgress.value = 1;
@@ -323,44 +293,43 @@ export default function StockLineChart({
       return;
     }
 
-    const nextYs = resampleChartYs(
-      points.map((point) => point.price),
-      chartValueDomain.minPrice,
-      chartValueDomain.maxPrice,
-      height,
-      CHART_VERTICAL_PADDING
-    );
-
+    const prevTarget = lastPrimaryTargetRef.current;
     if (
-      primaryToYs.value.length === nextYs.length &&
-      nextYs.length >= 2
+      areNumberArraysClose(prevTarget.ys, nextPrimaryYs) &&
+      prevTarget.color === lineColor
     ) {
-      primaryFromYs.value = interpolateNumberArray(
+      return;
+    }
+
+    lastPrimaryTargetRef.current = { ys: nextPrimaryYs, color: lineColor };
+
+    if (primaryToYs.value.length === nextPrimaryYs.length) {
+      const currentSnapshot = interpolateNumberArray(
         primaryFromYs.value,
         primaryToYs.value,
         primaryProgress.value
       );
-      primaryToYs.value = nextYs;
+      cancelAnimation(primaryProgress);
+      primaryFromYs.value = currentSnapshot;
+      primaryToYs.value = nextPrimaryYs;
       primaryFromColor.value = primaryToColor.value;
       primaryToColor.value = lineColor;
       primaryProgress.value = 0;
       primaryProgress.value = withTiming(1, {
-        duration: 280,
+        duration: 300,
         easing: Easing.out(Easing.cubic),
       });
     } else {
-      primaryFromYs.value = nextYs;
-      primaryToYs.value = nextYs;
+      cancelAnimation(primaryProgress);
+      primaryFromYs.value = nextPrimaryYs;
+      primaryToYs.value = nextPrimaryYs;
       primaryFromColor.value = lineColor;
       primaryToColor.value = lineColor;
       primaryProgress.value = 1;
     }
   }, [
-    chartValueDomain.maxPrice,
-    chartValueDomain.minPrice,
-    height,
     lineColor,
-    points,
+    nextPrimaryYs,
     primaryFromColor,
     primaryFromYs,
     primaryProgress,
@@ -368,9 +337,10 @@ export default function StockLineChart({
     primaryToYs,
   ]);
 
-  React.useEffect(() => {
-    const resolvedSecondaryColor = secondaryLineColor ?? lineColor;
-    if (secondaryPoints.length < 2) {
+  React.useLayoutEffect(() => {
+    if (nextSecondaryYs.length < 2) {
+      cancelAnimation(secondaryProgress);
+      lastSecondaryTargetRef.current = { ys: [], color: resolvedSecondaryColor };
       secondaryFromYs.value = [];
       secondaryToYs.value = [];
       secondaryProgress.value = 1;
@@ -379,47 +349,48 @@ export default function StockLineChart({
       return;
     }
 
-    const nextYs = resampleChartYs(
-      secondaryPoints.map((point) => point.price),
-      chartValueDomain.minPrice,
-      chartValueDomain.maxPrice,
-      height,
-      CHART_VERTICAL_PADDING
-    );
-
+    const prevTarget = lastSecondaryTargetRef.current;
     if (
-      secondaryToYs.value.length === nextYs.length &&
-      nextYs.length >= 2
+      areNumberArraysClose(prevTarget.ys, nextSecondaryYs) &&
+      prevTarget.color === resolvedSecondaryColor
     ) {
-      secondaryFromYs.value = interpolateNumberArray(
+      return;
+    }
+
+    lastSecondaryTargetRef.current = {
+      ys: nextSecondaryYs,
+      color: resolvedSecondaryColor,
+    };
+
+    if (secondaryToYs.value.length === nextSecondaryYs.length) {
+      const currentSnapshot = interpolateNumberArray(
         secondaryFromYs.value,
         secondaryToYs.value,
         secondaryProgress.value
       );
-      secondaryToYs.value = nextYs;
+      cancelAnimation(secondaryProgress);
+      secondaryFromYs.value = currentSnapshot;
+      secondaryToYs.value = nextSecondaryYs;
       secondaryFromColor.value = secondaryToColor.value;
       secondaryToColor.value = resolvedSecondaryColor;
       secondaryProgress.value = 0;
       secondaryProgress.value = withTiming(1, {
-        duration: 280,
+        duration: 300,
         easing: Easing.out(Easing.cubic),
       });
     } else {
-      secondaryFromYs.value = nextYs;
-      secondaryToYs.value = nextYs;
+      cancelAnimation(secondaryProgress);
+      secondaryFromYs.value = nextSecondaryYs;
+      secondaryToYs.value = nextSecondaryYs;
       secondaryFromColor.value = resolvedSecondaryColor;
       secondaryToColor.value = resolvedSecondaryColor;
       secondaryProgress.value = 1;
     }
   }, [
-    chartValueDomain.maxPrice,
-    chartValueDomain.minPrice,
-    height,
-    lineColor,
+    nextSecondaryYs,
+    resolvedSecondaryColor,
     secondaryFromColor,
     secondaryFromYs,
-    secondaryLineColor,
-    secondaryPoints,
     secondaryProgress,
     secondaryToColor,
     secondaryToYs,
@@ -653,7 +624,7 @@ export default function StockLineChart({
 
   return (
     <View className="w-full" onLayout={handleLayout}>
-      {!hasEnoughPoints || chartWidth <= 0 || linearPrimaryPath.length === 0 ? (
+      {!hasEnoughPoints || chartWidth <= 0 ? (
         <View
           style={{ height }}
           className="items-center justify-center rounded-2xl bg-text-light/5 dark:bg-brand-white/5"
@@ -671,12 +642,10 @@ export default function StockLineChart({
             className="relative"
           >
             <Svg width={chartWidth} height={height}>
-              {linearSecondaryPath.length > 0 && secondaryLineColor ? (
+              {secondaryPoints.length >= 2 && secondaryLineColor ? (
                 <AnimatedPath
-                  d={curved ? curvedSecondaryPath : linearSecondaryPath}
                   animatedProps={secondaryAnimatedProps}
                   fill="none"
-                  stroke={secondaryLineColor}
                   strokeWidth={2.4}
                   strokeLinejoin="round"
                   strokeLinecap="round"
@@ -684,10 +653,8 @@ export default function StockLineChart({
                 />
               ) : null}
               <AnimatedPath
-                d={curved ? curvedPrimaryPath : linearPrimaryPath}
                 animatedProps={primaryAnimatedProps}
                 fill="none"
-                stroke={lineColor}
                 strokeWidth={2.5}
                 strokeLinejoin="round"
                 strokeLinecap="round"

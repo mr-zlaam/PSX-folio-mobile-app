@@ -32,6 +32,7 @@ mock.module("@/src/features/market/dps-market-status", () => ({
 
 const chartDataModule = await import("./stock-chart-data");
 const {
+  getCachedStockChartSeries,
   getLatestStockChartSeries,
   getMemoryCachedStockChartSeries,
   resetStockChartMemoryCacheForTests,
@@ -215,5 +216,44 @@ describe("stock-chart-data", () => {
     });
     expect(forcedLive.source).toBe("live");
     expect(apiCalls).toBe(4);
+  });
+
+  it("keeps disk-loaded rows warm in memory across all 7 ranges even when disk snapshot is > 10 minutes old", async () => {
+    const staleIso = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+    memoryFileStore.set(
+      "file:///mock-docs/psx-chart-int-OGDC.json",
+      JSON.stringify({
+        cacheVersion: 2,
+        updatedAt: staleIso,
+        rows: makeSampleIntradayRows(),
+      })
+    );
+    memoryFileStore.set(
+      "file:///mock-docs/psx-chart-eod-OGDC.json",
+      JSON.stringify({
+        cacheVersion: 2,
+        updatedAt: staleIso,
+        rows: makeSampleEodRows(),
+      })
+    );
+    mockMarketStatus = "CLOSED";
+
+    const cached1d = await getCachedStockChartSeries("OGDC", "1D");
+    expect(cached1d.points.length).toBeGreaterThanOrEqual(2);
+
+    const allRanges: StockChartRange[] = [
+      "1D",
+      "1M",
+      "6M",
+      "YTD",
+      "1Y",
+      "3Y",
+      "5Y",
+    ];
+    for (const range of allRanges) {
+      const memSeries = getMemoryCachedStockChartSeries("OGDC", range);
+      expect(memSeries).not.toBeNull();
+      expect(memSeries!.points.length).toBeGreaterThanOrEqual(2);
+    }
   });
 });

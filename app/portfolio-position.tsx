@@ -32,6 +32,7 @@ import {
   formatSignedPercentage,
 } from "@/src/features/home/home-formatters";
 import {
+  areStockChartSeriesEqual,
   getCachedStockChartSeries,
   getLatestStockChartSeries,
   getMemoryCachedStockChartSeries,
@@ -166,6 +167,7 @@ export default function PortfolioPositionScreen() {
   const [selectedChartPoint, setSelectedChartPoint] =
     React.useState<StockChartPoint | null>(null);
   const chartRequestIdRef = React.useRef(0);
+  const displayedChartSymbolRef = React.useRef<string>("");
 
   const refreshPosition = React.useCallback(
     async (showLoader = false, forceLive = false) => {
@@ -231,6 +233,7 @@ export default function PortfolioPositionScreen() {
 
       if (normalizedSymbol.length === 0) {
         if (requestId === chartRequestIdRef.current) {
+          displayedChartSymbolRef.current = "";
           setChartSeries(getStockChartSeriesFallback(range));
           setIsChartLoading(false);
         }
@@ -240,9 +243,14 @@ export default function PortfolioPositionScreen() {
       const memSeries = getMemoryCachedStockChartSeries(normalizedSymbol, range);
       const hasMemSeries = Boolean(memSeries && memSeries.points.length >= 2);
       if (memSeries && hasMemSeries) {
-        setChartSeries(memSeries);
+        displayedChartSymbolRef.current = normalizedSymbol;
+        setChartSeries((previousSeries) =>
+          areStockChartSeriesEqual(previousSeries, memSeries)
+            ? previousSeries
+            : memSeries
+        );
         setIsChartLoading(false);
-      } else if (showLoader) {
+      } else if (showLoader && displayedChartSymbolRef.current !== normalizedSymbol) {
         setIsChartLoading(true);
       }
 
@@ -259,7 +267,12 @@ export default function PortfolioPositionScreen() {
 
           hasUsableCachedSeries = cachedSeries.points.length >= 2;
           if (hasUsableCachedSeries) {
-            setChartSeries(cachedSeries);
+            displayedChartSymbolRef.current = normalizedSymbol;
+            setChartSeries((previousSeries) =>
+              areStockChartSeriesEqual(previousSeries, cachedSeries)
+                ? previousSeries
+                : cachedSeries
+            );
             if (showLoader) {
               setIsChartLoading(false);
             }
@@ -271,8 +284,17 @@ export default function PortfolioPositionScreen() {
         });
         if (requestId === chartRequestIdRef.current) {
           if (latestSeries.points.length >= 2) {
-            setChartSeries(latestSeries);
-          } else if (!hasUsableCachedSeries) {
+            displayedChartSymbolRef.current = normalizedSymbol;
+            setChartSeries((previousSeries) =>
+              areStockChartSeriesEqual(previousSeries, latestSeries)
+                ? previousSeries
+                : latestSeries
+            );
+          } else if (
+            !hasUsableCachedSeries &&
+            displayedChartSymbolRef.current !== normalizedSymbol
+          ) {
+            displayedChartSymbolRef.current = "";
             setChartSeries(latestSeries);
           }
         }

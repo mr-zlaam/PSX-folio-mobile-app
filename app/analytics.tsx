@@ -23,6 +23,7 @@ import {
 } from "@/src/features/home/home-formatters";
 import { subscribeToTradeMutations } from "@/src/features/trade/trade-events";
 import {
+  areStockChartSeriesEqual,
   getCachedStockChartSeries,
   getLatestStockChartSeries,
   getMemoryCachedStockChartSeries,
@@ -516,6 +517,7 @@ export default function AnalyticsScreen() {
   const comparisonSheetRef = React.useRef<BottomSheetModal>(null);
   const comparisonSheetSnapPoints = React.useMemo(() => ["56%", "84%"], []);
   const refreshRequestIdRef = React.useRef(0);
+  const displayedComparisonCodeRef = React.useRef<string>("");
 
   const comparisonIndexOptions = React.useMemo(() => {
     const allDefinitions = getMarketIndexDefinitions();
@@ -598,9 +600,17 @@ export default function AnalyticsScreen() {
     );
     const hasMemComparison = Boolean(memComparison && memComparison.points.length >= 2);
     if (memComparison && hasMemComparison) {
-      setComparisonSeries(memComparison);
+      displayedComparisonCodeRef.current = comparisonIndexCode;
+      setComparisonSeries((previousSeries) =>
+        areStockChartSeriesEqual(previousSeries, memComparison)
+          ? previousSeries
+          : memComparison
+      );
       setIsComparisonChartLoading(false);
-    } else if (!forceLive) {
+    } else if (
+      !forceLive &&
+      displayedComparisonCodeRef.current !== comparisonIndexCode
+    ) {
       setIsComparisonChartLoading(true);
     }
 
@@ -619,10 +629,17 @@ export default function AnalyticsScreen() {
         trendRange
       );
       setSnapshot(cachedSnapshot);
-      setComparisonSeries(
+      const resolvedCachedComparison =
         cachedComparison.points.length > 0
           ? cachedComparison
-          : getStockChartSeriesFallback(stockRange)
+          : getStockChartSeriesFallback(stockRange);
+      if (cachedComparison.points.length >= 2) {
+        displayedComparisonCodeRef.current = comparisonIndexCode;
+      }
+      setComparisonSeries((previousSeries) =>
+        areStockChartSeriesEqual(previousSeries, resolvedCachedComparison)
+          ? previousSeries
+          : resolvedCachedComparison
       );
       if (cachedComparisonForRange.length >= 2) {
         setIsComparisonChartLoading(false);
@@ -646,10 +663,17 @@ export default function AnalyticsScreen() {
       }
 
       setSnapshot(latestSnapshot);
-      setComparisonSeries(
+      const resolvedLatestComparison =
         latestComparison.points.length > 0
           ? latestComparison
-          : getStockChartSeriesFallback(stockRange)
+          : getStockChartSeriesFallback(stockRange);
+      if (latestComparison.points.length >= 2) {
+        displayedComparisonCodeRef.current = comparisonIndexCode;
+      }
+      setComparisonSeries((previousSeries) =>
+        areStockChartSeriesEqual(previousSeries, resolvedLatestComparison)
+          ? previousSeries
+          : resolvedLatestComparison
       );
       setIsComparisonChartLoading(false);
     } finally {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import {
+  areNumberArraysClose,
   buildMorphCurvedPath,
   buildMorphLinearPath,
   CHART_MORPH_SAMPLE_COUNT,
@@ -64,5 +65,11 @@ describe("stock-line-chart-math", () => {
     expect(path.startsWith("M 0.00 70.00 C ")).toBe(true);
     expect(path.endsWith("300.00 65.00")).toBe(true);
     expect(buildMorphCurvedPath([], [], 1, 300)).toBe("");
+  });
+
+  it("compares numeric Y arrays within tolerance to avoid redundant morph restarts", () => {
+    expect(areNumberArraysClose([10, 20, 30], [10.01, 20.02, 29.99])).toBe(true);
+    expect(areNumberArraysClose([10, 20, 30], [10, 20.5, 30])).toBe(false);
+    expect(areNumberArraysClose([10, 20], [10, 20, 30])).toBe(false);
   });
 });

@@ -30,6 +30,7 @@ import {
   SymbolQuote,
 } from "@/src/features/trade/trade-data";
 import {
+  areStockChartSeriesEqual,
   getCachedStockChartSeries,
   getLatestStockChartSeries,
   getMemoryCachedStockChartSeries,
@@ -830,6 +831,7 @@ export default function StockDetailScreen() {
     React.useState<AnnouncementFilterKey>("all");
   const [showFinancialsInfo, setShowFinancialsInfo] = React.useState(false);
   const chartRequestIdRef = React.useRef(0);
+  const displayedChartSymbolRef = React.useRef<string>("");
   const yearChartRequestIdRef = React.useRef(0);
   const companyDetailRequestIdRef = React.useRef(0);
   const fundamentalsFilterSheetRef = React.useRef<BottomSheetModal>(null);
@@ -933,6 +935,7 @@ export default function StockDetailScreen() {
 
       if (normalizedSymbol.length === 0) {
         if (requestId === chartRequestIdRef.current) {
+          displayedChartSymbolRef.current = "";
           setChartSeries(getStockChartSeriesFallback(range));
           setIsChartLoading(false);
         }
@@ -942,9 +945,14 @@ export default function StockDetailScreen() {
       const memSeries = getMemoryCachedStockChartSeries(normalizedSymbol, range);
       const hasMemSeries = Boolean(memSeries && memSeries.points.length >= 2);
       if (memSeries && hasMemSeries) {
-        setChartSeries(memSeries);
+        displayedChartSymbolRef.current = normalizedSymbol;
+        setChartSeries((previousSeries) =>
+          areStockChartSeriesEqual(previousSeries, memSeries)
+            ? previousSeries
+            : memSeries
+        );
         setIsChartLoading(false);
-      } else if (showLoader) {
+      } else if (showLoader && displayedChartSymbolRef.current !== normalizedSymbol) {
         setIsChartLoading(true);
       }
 
@@ -961,7 +969,12 @@ export default function StockDetailScreen() {
 
           hasUsableCachedSeries = cachedSeries.points.length >= 2;
           if (hasUsableCachedSeries) {
-            setChartSeries(cachedSeries);
+            displayedChartSymbolRef.current = normalizedSymbol;
+            setChartSeries((previousSeries) =>
+              areStockChartSeriesEqual(previousSeries, cachedSeries)
+                ? previousSeries
+                : cachedSeries
+            );
             if (showLoader) {
               setIsChartLoading(false);
             }
@@ -973,8 +986,17 @@ export default function StockDetailScreen() {
         });
         if (requestId === chartRequestIdRef.current) {
           if (latestSeries.points.length >= 2) {
-            setChartSeries(latestSeries);
-          } else if (!hasUsableCachedSeries) {
+            displayedChartSymbolRef.current = normalizedSymbol;
+            setChartSeries((previousSeries) =>
+              areStockChartSeriesEqual(previousSeries, latestSeries)
+                ? previousSeries
+                : latestSeries
+            );
+          } else if (
+            !hasUsableCachedSeries &&
+            displayedChartSymbolRef.current !== normalizedSymbol
+          ) {
+            displayedChartSymbolRef.current = "";
             setChartSeries(latestSeries);
           }
         }

@@ -8,12 +8,13 @@ export type IntradayRow = [number, number, number];
 export type EodRow = [number, number, number, number];
 
 const TIMESERIES_CACHE_VERSION = 2;
-const MEMORY_ROWS_TTL_MS = 5 * 60 * 1000;
+const MEMORY_ROWS_TTL_MS = 30 * 60 * 1000;
 const FRESH_EOD_TTL_MS = 6 * 60 * 60 * 1000;
 
 type MemoryCacheEntry<T> = {
   rows: T[];
   updatedAt: number;
+  loadedAt: number;
   source: "live" | "cache";
 };
 
@@ -44,7 +45,7 @@ function getValidMemoryEntry<T>(
   if (!entry) {
     return null;
   }
-  if (Date.now() - entry.updatedAt > ttlMs) {
+  if (Date.now() - entry.loadedAt > ttlMs) {
     cache.delete(normalizedSymbol);
     return null;
   }
@@ -61,18 +62,20 @@ function setMemoryEntry<T>(
   if (rows.length === 0) {
     return;
   }
+  const now = Date.now();
   const existing = cache.get(normalizedSymbol);
   if (
     source === "cache" &&
     existing &&
     existing.source === "live" &&
-    Date.now() - existing.updatedAt <= MEMORY_ROWS_TTL_MS
+    now - existing.loadedAt <= MEMORY_ROWS_TTL_MS
   ) {
     return;
   }
   cache.set(normalizedSymbol, {
     rows,
     updatedAt: updatedAtMs,
+    loadedAt: now,
     source,
   });
 }

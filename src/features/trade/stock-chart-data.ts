@@ -213,6 +213,34 @@ export function getStockChartSeriesFallback(range: StockChartRange): StockChartS
   };
 }
 
+export function areStockChartSeriesEqual(
+  first: StockChartSeries,
+  second: StockChartSeries
+): boolean {
+  if (first === second) {
+    return true;
+  }
+  if (
+    first.range !== second.range ||
+    first.points.length !== second.points.length
+  ) {
+    return false;
+  }
+  if (first.points.length === 0) {
+    return true;
+  }
+  const firstStart = first.points[0]!;
+  const secondStart = second.points[0]!;
+  const firstEnd = first.points[first.points.length - 1]!;
+  const secondEnd = second.points[second.points.length - 1]!;
+  return (
+    firstStart.timestamp === secondStart.timestamp &&
+    firstStart.price === secondStart.price &&
+    firstEnd.timestamp === secondEnd.timestamp &&
+    firstEnd.price === secondEnd.price
+  );
+}
+
 export function getMemoryCachedStockChartSeries(
   symbol: string,
   range: StockChartRange
