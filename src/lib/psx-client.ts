@@ -489,6 +489,108 @@ export async function psxFetchJson<T>(
   }
 }
 
+function buildPsxAbsoluteUrl(urlOrPath: string): string {
+  const normalized = urlOrPath.trim();
+  if (/^https?:\/\//i.test(normalized)) {
+    return normalized;
+  }
+  const normalizedPath = normalized.startsWith("/") ? normalized : `/${normalized}`;
+  return `${PSX_BASE_URL}${normalizedPath}`;
+}
+
+export async function psxFetchHtml(
+  urlOrPath: string,
+  timeoutMs = DEFAULT_TIMEOUT_MS
+): Promise<string> {
+  const response = await fetchWithTimeout(
+    buildPsxAbsoluteUrl(urlOrPath),
+    {
+      headers: {
+        ...PSX_BROWSER_HEADERS,
+        Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
+      },
+    },
+    timeoutMs
+  );
+
+  const html = await response.text();
+  ingestPsxHtml(html);
+
+  if (!response.ok) {
+    throw new Error(`PSX HTML request failed (${response.status}): ${urlOrPath}`);
+  }
+
+  return html;
+}
+
+export async function psxPostForm(
+  path: string,
+  payload: Record<string, string>,
+  options?: { accept?: string; timeoutMs?: number }
+): Promise<string> {
+  const targetUrl = buildPsxAbsoluteUrl(path);
+  const acceptHeader = options?.accept ?? "text/html, */*; q=0.01";
+  const timeoutMs = options?.timeoutMs ?? PSX_JSON_TIMEOUT_MS;
+  const encodedBody = new URLSearchParams(payload).toString();
+
+  const attemptPost = async (
+    reqId: string
+  ): Promise<{ ok: true; text: string } | { ok: false; status: number }> => {
+    const response = await fetchWithTimeout(
+      targetUrl,
+      {
+        method: "POST",
+        headers: {
+          ...PSX_BROWSER_HEADERS,
+          Accept: acceptHeader,
+          "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+          Origin: PSX_BASE_URL,
+          "X-Requested-With": "XMLHttpRequest",
+          "X-Req-Id": reqId,
+        },
+        body: encodedBody,
+      },
+      timeoutMs
+    );
+
+    const responseText = await response.text();
+    if (response.ok) {
+      return { ok: true, text: responseText };
+    }
+
+    ingestPsxHtml(responseText);
+    return { ok: false, status: response.status };
+  };
+
+  let reqId = await ensurePsxSession(false);
+  if (!reqId) {
+    reqId = await ensurePsxSession(true);
+  }
+  if (!reqId) {
+    throw new Error(`PSX session token unavailable: ${path}`);
+  }
+
+  const firstAttempt = await attemptPost(reqId);
+  if (firstAttempt.ok) {
+    return firstAttempt.text;
+  }
+
+  const refreshedReqId =
+    cachedReqId && cachedReqId !== reqId
+      ? cachedReqId
+      : await ensurePsxSession(true);
+
+  if (refreshedReqId) {
+    const retryAttempt = await attemptPost(refreshedReqId);
+    if (retryAttempt.ok) {
+      return retryAttempt.text;
+    }
+    throw new Error(`PSX POST ${path} failed (${retryAttempt.status})`);
+  }
+
+  throw new Error(`PSX POST ${path} failed (${firstAttempt.status})`);
+}
+
 function upsertConstituentQuote(item: ParsedConstituentQuoteItem): void {
   const existing = cachedConstituentQuotes.get(item.symbol);
   if (!existing) {

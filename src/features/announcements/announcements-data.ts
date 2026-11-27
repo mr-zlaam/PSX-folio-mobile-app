@@ -1,4 +1,5 @@
 import * as FileSystem from "expo-file-system/legacy";
+import { psxFetchHtml, psxPostForm } from "@/src/lib/psx-client";
 
 const PSX_BASE_URL = "https://dps.psx.com.pk";
 const DEFAULT_FETCH_COUNT = 25;
@@ -550,19 +551,7 @@ async function postFormRequest(
   path: string,
   payload: Record<string, string>,
 ): Promise<string> {
-  const response = await fetch(toAbsolutePsxUrl(path), {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-    },
-    body: new URLSearchParams(payload).toString(),
-  });
-
-  if (!response.ok) {
-    throw new Error(`PSX request failed: ${response.status}`);
-  }
-
-  return response.text();
+  return psxPostForm(path, payload);
 }
 
 function formatCalendarDate(date: Date): string {
@@ -579,22 +568,16 @@ async function fetchCalendarEvents(): Promise<CalendarEvent[]> {
   fromDate.setMonth(fromDate.getMonth() - 1);
   toDate.setMonth(toDate.getMonth() + 2);
 
-  const response = await fetch(toAbsolutePsxUrl("/calendar"), {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-    },
-    body: new URLSearchParams({
+  const rawText = await psxPostForm(
+    "/calendar",
+    {
       from: formatCalendarDate(fromDate),
       to: formatCalendarDate(toDate),
-    }).toString(),
-  });
+    },
+    { accept: "application/json, */*; q=0.01" }
+  );
 
-  if (!response.ok) {
-    throw new Error(`PSX calendar request failed: ${response.status}`);
-  }
-
-  const parsed = (await response.json()) as CalendarResponse;
+  const parsed = JSON.parse(rawText) as CalendarResponse;
   if (!parsed || parsed.status !== 1 || !Array.isArray(parsed.data)) {
     return [];
   }
@@ -665,12 +648,7 @@ async function fetchSourceItems(
   }
 
   if (sourceKey === "gisAuctionResults") {
-    const response = await fetch(toAbsolutePsxUrl("/gis-auction-results"));
-    if (!response.ok) {
-      throw new Error(`PSX GIS request failed: ${response.status}`);
-    }
-
-    const html = await response.text();
+    const html = await psxFetchHtml("/gis-auction-results", 20_000);
     const rows = parseTableRowsFromHtml(html, sourceKey);
     return parseGisRowsToItems(rows).slice(0, count);
   }

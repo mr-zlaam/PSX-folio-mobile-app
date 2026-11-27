@@ -3,6 +3,7 @@ import AppButton from "@/components/ui/app-button";
 import AppFeedbackModal, {
   AppFeedbackModalTone,
 } from "@/components/ui/app-feedback-modal";
+import { AppSkeletonBlock } from "@/components/ui/app-skeleton";
 import ShariahChip from "@/components/ui/shariah-chip";
 import {
   BonusShareRecord,
@@ -44,6 +45,7 @@ import {
   PortfolioHolding,
   streamLatestPortfolioHoldings,
 } from "@/src/features/portfolio/portfolio-data";
+import { hasUsablePortfolioHoldingQuote } from "@/src/features/trade/quote-availability";
 import { getAllPositionSnapshots } from "@/src/features/portfolio/position-ledger";
 import { calculateRealizedProfitLoss } from "@/src/features/portfolio/realized-pnl";
 
@@ -337,6 +339,7 @@ export default function HomeScreen() {
       fetchedAt: null,
       source: "fallback",
     });
+  const [isInitialHomeLoading, setIsInitialHomeLoading] = React.useState(true);
   const [isRefreshing, setIsRefreshing] = React.useState(false);
   const [streamProgress, setStreamProgress] = React.useState<{
     completed: number;
@@ -533,6 +536,9 @@ export default function HomeScreen() {
 
           setMarketAsOf(cachedMarketDetail?.snapshot.asOf ?? null);
           setDpsMarketStatus(cachedDpsStatus);
+          const hasUsableCachedPortfolio =
+            cachedHoldings.length === 0 ||
+            cachedHoldings.every(hasUsablePortfolioHoldingQuote);
           allTimeHighWorthBaseline = applyHomeSnapshot(
             cachedHoldings,
             totalDividendValue,
@@ -540,6 +546,9 @@ export default function HomeScreen() {
             allTimeHighWorthBaseline,
             carryUnitsBySymbol,
           );
+          if (hasUsableCachedPortfolio) {
+            setIsInitialHomeLoading(false);
+          }
         }
 
         const [latestMarketDetail, latestDpsStatus] = await Promise.all([
@@ -582,6 +591,7 @@ export default function HomeScreen() {
           allTimeHighWorthBaseline,
           carryUnitsBySymbol,
         );
+        setIsInitialHomeLoading(false);
 
         void (async () => {
           try {
@@ -610,7 +620,9 @@ export default function HomeScreen() {
           }
         })();
       } finally {
-        // Auto-refreshes update silently; pull-to-refresh uses its own indicator.
+        if (requestId === homeRefreshRequestIdRef.current) {
+          setIsInitialHomeLoading(false);
+        }
       }
     },
     [applyHomeSnapshot],
@@ -1012,29 +1024,35 @@ export default function HomeScreen() {
               </View>
             </View>
             <View className="relative mt-2 self-start">
-              {isPortfolioWorthTooltipVisible && isPortfolioWorthCompact ? (
-                <View className="absolute -top-9 left-0 z-20 rounded-lg bg-app-highlight px-2.5 py-1.5 dark:bg-brand-white/90">
-                  <Text className="text-[11px] font-semibold text-brand-white dark:text-brand-purple">
-                    {fullPortfolioWorth}
-                  </Text>
-                </View>
-              ) : null}
-              <TouchableOpacity
-                activeOpacity={isPortfolioWorthCompact ? 0.82 : 1}
-                disabled={!isPortfolioWorthCompact}
-                onPress={handlePortfolioWorthPress}
-              >
-                <Text
-                  className={[
-                    "text-4xl font-extrabold",
-                    getToneClassName(valueSummaryItem?.tone ?? "neutral"),
-                  ]
-                    .filter(Boolean)
-                    .join(" ")}
-                >
-                  {displayPortfolioWorth}
-                </Text>
-              </TouchableOpacity>
+              {isInitialHomeLoading ? (
+                <AppSkeletonBlock width={190} height={36} borderRadius={10} />
+              ) : (
+                <>
+                  {isPortfolioWorthTooltipVisible && isPortfolioWorthCompact ? (
+                    <View className="absolute -top-9 left-0 z-20 rounded-lg bg-app-highlight px-2.5 py-1.5 dark:bg-brand-white/90">
+                      <Text className="text-[11px] font-semibold text-brand-white dark:text-brand-purple">
+                        {fullPortfolioWorth}
+                      </Text>
+                    </View>
+                  ) : null}
+                  <TouchableOpacity
+                    activeOpacity={isPortfolioWorthCompact ? 0.82 : 1}
+                    disabled={!isPortfolioWorthCompact}
+                    onPress={handlePortfolioWorthPress}
+                  >
+                    <Text
+                      className={[
+                        "text-4xl font-extrabold",
+                        getToneClassName(valueSummaryItem?.tone ?? "neutral"),
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
+                    >
+                      {displayPortfolioWorth}
+                    </Text>
+                  </TouchableOpacity>
+                </>
+              )}
             </View>
             <View className="mt-3 overflow-hidden rounded-3xl bg-app-highlight/8 px-3 py-3 dark:bg-brand-white/5">
               <View className="flex-row flex-wrap">
@@ -1042,140 +1060,191 @@ export default function HomeScreen() {
                   <Text className="text-[10px] font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark">
                     Invested
                   </Text>
-                  <View className="relative mt-1 self-start">
-                    {activeMetricTooltipKey === "invested" &&
-                    isCompactPkrValue(investedAmount) ? (
-                      <View className="absolute -top-9 left-0 z-20 rounded-lg bg-app-highlight px-2.5 py-1.5 dark:bg-brand-white/90">
-                        <Text className="text-[11px] font-semibold text-brand-white dark:text-brand-purple">
-                          {formatPKRAmount(investedAmount)}
+                  {isInitialHomeLoading ? (
+                    <AppSkeletonBlock
+                      className="mt-1"
+                      width={88}
+                      height={16}
+                      borderRadius={6}
+                    />
+                  ) : (
+                    <View className="relative mt-1 self-start">
+                      {activeMetricTooltipKey === "invested" &&
+                      isCompactPkrValue(investedAmount) ? (
+                        <View className="absolute -top-9 left-0 z-20 rounded-lg bg-app-highlight px-2.5 py-1.5 dark:bg-brand-white/90">
+                          <Text className="text-[11px] font-semibold text-brand-white dark:text-brand-purple">
+                            {formatPKRAmount(investedAmount)}
+                          </Text>
+                        </View>
+                      ) : null}
+                      <TouchableOpacity
+                        activeOpacity={
+                          isCompactPkrValue(investedAmount) ? 0.82 : 1
+                        }
+                        disabled={!isCompactPkrValue(investedAmount)}
+                        onPress={() => showMetricTooltip("invested")}
+                      >
+                        <Text className="text-sm font-bold text-app-text dark:text-app-textDark">
+                          {investedDisplayText}
                         </Text>
-                      </View>
-                    ) : null}
-                    <TouchableOpacity
-                      activeOpacity={
-                        isCompactPkrValue(investedAmount) ? 0.82 : 1
-                      }
-                      disabled={!isCompactPkrValue(investedAmount)}
-                      onPress={() => showMetricTooltip("invested")}
-                    >
-                      <Text className="text-sm font-bold text-app-text dark:text-app-textDark">
-                        {investedDisplayText}
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
+                      </TouchableOpacity>
+                    </View>
+                  )}
                 </View>
                 <View className="w-1/2 pb-3 pl-2">
                   <Text className="text-[10px] font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark">
                     Total P/L
                   </Text>
-                  <View className="relative mt-1 self-start">
-                    {activeMetricTooltipKey === "totalPl" &&
-                    isCompactPkrValue(totalProfitAmount) ? (
-                      <View className="absolute -top-9 left-0 z-20 rounded-lg bg-app-highlight px-2.5 py-1.5 dark:bg-brand-white/90">
-                        <Text className="text-[11px] font-semibold text-brand-white dark:text-brand-purple">
-                          {totalProfitFullText}
-                        </Text>
-                      </View>
-                    ) : null}
-                    <TouchableOpacity
-                      activeOpacity={
-                        isCompactPkrValue(totalProfitAmount) ? 0.82 : 1
-                      }
-                      disabled={!isCompactPkrValue(totalProfitAmount)}
-                      onPress={() => showMetricTooltip("totalPl")}
-                    >
-                      <Text
-                        className={[
-                          "text-sm font-bold",
-                          getToneClassName(
-                            profitSummaryItem?.tone ?? "neutral",
-                          ),
-                        ]
-                          .filter(Boolean)
-                          .join(" ")}
+                  {isInitialHomeLoading ? (
+                    <AppSkeletonBlock
+                      className="mt-1"
+                      width={104}
+                      height={16}
+                      borderRadius={6}
+                    />
+                  ) : (
+                    <View className="relative mt-1 self-start">
+                      {activeMetricTooltipKey === "totalPl" &&
+                      isCompactPkrValue(totalProfitAmount) ? (
+                        <View className="absolute -top-9 left-0 z-20 rounded-lg bg-app-highlight px-2.5 py-1.5 dark:bg-brand-white/90">
+                          <Text className="text-[11px] font-semibold text-brand-white dark:text-brand-purple">
+                            {totalProfitFullText}
+                          </Text>
+                        </View>
+                      ) : null}
+                      <TouchableOpacity
+                        activeOpacity={
+                          isCompactPkrValue(totalProfitAmount) ? 0.82 : 1
+                        }
+                        disabled={!isCompactPkrValue(totalProfitAmount)}
+                        onPress={() => showMetricTooltip("totalPl")}
                       >
-                        {totalProfitWithPercentageText}
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
+                        <Text
+                          className={[
+                            "text-sm font-bold",
+                            getToneClassName(
+                              profitSummaryItem?.tone ?? "neutral",
+                            ),
+                          ]
+                            .filter(Boolean)
+                            .join(" ")}
+                        >
+                          {totalProfitWithPercentageText}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
                 </View>
                 <View className="w-1/2 pr-2">
                   <Text className="text-[10px] font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark">
                     Today P/L
                   </Text>
-                  <View className="relative mt-1 self-start">
-                    {activeMetricTooltipKey === "todayPl" &&
-                    isCompactPkrValue(todayWorthChange) ? (
-                      <View className="absolute -top-9 left-0 z-20 rounded-lg bg-app-highlight px-2.5 py-1.5 dark:bg-brand-white/90">
-                        <Text className="text-[11px] font-semibold text-brand-white dark:text-brand-purple">
-                          {todayProfitFullText}
-                        </Text>
-                      </View>
-                    ) : null}
-                    <TouchableOpacity
-                      activeOpacity={
-                        isCompactPkrValue(todayWorthChange) ? 0.82 : 1
-                      }
-                      disabled={!isCompactPkrValue(todayWorthChange)}
-                      onPress={() => showMetricTooltip("todayPl")}
-                    >
-                      <Text
-                        className={[
-                          "text-sm font-bold",
-                          getToneClassName(todayWorthChangeTone),
-                        ]
-                          .filter(Boolean)
-                          .join(" ")}
+                  {isInitialHomeLoading ? (
+                    <AppSkeletonBlock
+                      className="mt-1"
+                      width={92}
+                      height={16}
+                      borderRadius={6}
+                    />
+                  ) : (
+                    <View className="relative mt-1 self-start">
+                      {activeMetricTooltipKey === "todayPl" &&
+                      isCompactPkrValue(todayWorthChange) ? (
+                        <View className="absolute -top-9 left-0 z-20 rounded-lg bg-app-highlight px-2.5 py-1.5 dark:bg-brand-white/90">
+                          <Text className="text-[11px] font-semibold text-brand-white dark:text-brand-purple">
+                            {todayProfitFullText}
+                          </Text>
+                        </View>
+                      ) : null}
+                      <TouchableOpacity
+                        activeOpacity={
+                          isCompactPkrValue(todayWorthChange) ? 0.82 : 1
+                        }
+                        disabled={!isCompactPkrValue(todayWorthChange)}
+                        onPress={() => showMetricTooltip("todayPl")}
                       >
-                        {todayProfitDisplayText}
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
+                        <Text
+                          className={[
+                            "text-sm font-bold",
+                            getToneClassName(todayWorthChangeTone),
+                          ]
+                            .filter(Boolean)
+                            .join(" ")}
+                        >
+                          {todayProfitDisplayText}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
                 </View>
                 <View className="w-1/2 pl-2">
                   <Text className="text-[10px] font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark">
                     Realized P/L
                   </Text>
-                  <View className="relative mt-1 self-start">
-                    {activeMetricTooltipKey === "realizedPl" &&
-                    isCompactPkrValue(realizedProfitLoss) ? (
-                      <View className="absolute -top-9 left-0 z-20 rounded-lg bg-app-highlight px-2.5 py-1.5 dark:bg-brand-white/90">
-                        <Text className="text-[11px] font-semibold text-brand-white dark:text-brand-purple">
-                          {realizedProfitLossFullText}
-                        </Text>
-                      </View>
-                    ) : null}
-                    <TouchableOpacity
-                      activeOpacity={
-                        isCompactPkrValue(realizedProfitLoss) ? 0.82 : 1
-                      }
-                      disabled={!isCompactPkrValue(realizedProfitLoss)}
-                      onPress={() => showMetricTooltip("realizedPl")}
-                    >
-                      <Text
-                        className={[
-                          "text-sm font-bold",
-                          getToneClassName(realizedProfitLossTone),
-                        ]
-                          .filter(Boolean)
-                          .join(" ")}
+                  {isInitialHomeLoading ? (
+                    <AppSkeletonBlock
+                      className="mt-1"
+                      width={84}
+                      height={16}
+                      borderRadius={6}
+                    />
+                  ) : (
+                    <View className="relative mt-1 self-start">
+                      {activeMetricTooltipKey === "realizedPl" &&
+                      isCompactPkrValue(realizedProfitLoss) ? (
+                        <View className="absolute -top-9 left-0 z-20 rounded-lg bg-app-highlight px-2.5 py-1.5 dark:bg-brand-white/90">
+                          <Text className="text-[11px] font-semibold text-brand-white dark:text-brand-purple">
+                            {realizedProfitLossFullText}
+                          </Text>
+                        </View>
+                      ) : null}
+                      <TouchableOpacity
+                        activeOpacity={
+                          isCompactPkrValue(realizedProfitLoss) ? 0.82 : 1
+                        }
+                        disabled={!isCompactPkrValue(realizedProfitLoss)}
+                        onPress={() => showMetricTooltip("realizedPl")}
                       >
-                        {realizedProfitLossText}
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
+                        <Text
+                          className={[
+                            "text-sm font-bold",
+                            getToneClassName(realizedProfitLossTone),
+                          ]
+                            .filter(Boolean)
+                            .join(" ")}
+                        >
+                          {realizedProfitLossText}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
                 </View>
               </View>
             </View>
-            <Text className="mt-1 text-sm font-semibold text-app-text dark:text-app-textDark">
-              All-Time High: {allTimeHighWorthText}
-            </Text>
-            <Text className="mt-1 text-sm font-semibold text-success-green">
-              Dividend: {formatPKRAmount(totalDividendValue)}
-            </Text>
-            <Text className="mt-1 text-xs font-semibold text-brand-red text-end">
-              Broker Deduction: {totalBrokerDeductionText}
-            </Text>
+            {isInitialHomeLoading ? (
+              <View className="mt-2 gap-1.5">
+                <AppSkeletonBlock width={160} height={14} borderRadius={6} />
+                <AppSkeletonBlock width={140} height={14} borderRadius={6} />
+                <AppSkeletonBlock
+                  className="self-end"
+                  width={150}
+                  height={12}
+                  borderRadius={6}
+                />
+              </View>
+            ) : (
+              <>
+                <Text className="mt-1 text-sm font-semibold text-app-text dark:text-app-textDark">
+                  All-Time High: {allTimeHighWorthText}
+                </Text>
+                <Text className="mt-1 text-sm font-semibold text-success-green">
+                  Dividend: {formatPKRAmount(totalDividendValue)}
+                </Text>
+                <Text className="mt-1 text-xs font-semibold text-brand-red text-end">
+                  Broker Deduction: {totalBrokerDeductionText}
+                </Text>
+              </>
+            )}
 
             <View className="mt-2 flex-row items-center justify-end">
               {streamProgress ? (

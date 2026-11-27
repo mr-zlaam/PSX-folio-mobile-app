@@ -1,9 +1,9 @@
 import StockLineChart from "@/components/charts/stock-line-chart";
 import AppBackIconButton from "@/components/ui/app-back-icon-button";
-import AppBackgroundRefreshIndicator from "@/components/ui/app-background-refresh-indicator";
 import {
   AppChartSkeleton,
   AppDetailScreenSkeleton,
+  AppSkeletonBlock,
   AppSkeletonTextGroup,
 } from "@/components/ui/app-skeleton";
 import ShariahChip from "@/components/ui/shariah-chip";
@@ -20,7 +20,6 @@ import {
   formatSignedPercentage,
 } from "@/src/features/home/home-formatters";
 import { useShariahSymbols } from "@/src/features/market/shariah-symbols";
-import { useBackgroundSyncIndicator } from "@/src/lib/use-background-sync-indicator";
 import {
   getCachedSymbols,
   getLatestSymbols,
@@ -40,6 +39,7 @@ import {
   StockChartSeries,
 } from "@/src/features/trade/stock-chart-data";
 import { resolveStockDetailMetrics } from "@/src/features/trade/stock-detail-metrics";
+import { hasUsableSymbolQuote } from "@/src/features/trade/quote-availability";
 import { APP_COLORS } from "@/src/theme/colors";
 import { useLocalSearchParams } from "expo-router";
 import { useGuardedRouter } from "@/src/lib/navigation";
@@ -831,11 +831,6 @@ export default function StockDetailScreen() {
   const chartRequestIdRef = React.useRef(0);
   const yearChartRequestIdRef = React.useRef(0);
   const companyDetailRequestIdRef = React.useRef(0);
-  const {
-    isBackgroundSyncing,
-    beginBackgroundSync,
-    endBackgroundSync,
-  } = useBackgroundSyncIndicator();
   const fundamentalsFilterSheetRef = React.useRef<BottomSheetModal>(null);
   const fundamentalsFilterSheetSnapPoints = React.useMemo(() => ["40%"], []);
   const announcementFilterSheetRef = React.useRef<BottomSheetModal>(null);
@@ -898,7 +893,6 @@ export default function StockDetailScreen() {
 
   const refreshQuote = React.useCallback(
     async (showLoader = false, forceLive = false) => {
-      let didStartBackgroundSync = false;
       if (showLoader) {
         setIsInitialLoading(true);
       }
@@ -910,22 +904,12 @@ export default function StockDetailScreen() {
         }
 
         const cachedQuote = await getCachedSymbolQuote(normalizedSymbol);
-        const hasUsableCachedQuote = Boolean(
-          cachedQuote &&
-            (cachedQuote.asOf !== null ||
-              cachedQuote.lastPrice > 0 ||
-              cachedQuote.previousClose > 0)
-        );
-        if (cachedQuote) {
+        const hasUsableCachedQuote = hasUsableSymbolQuote(cachedQuote);
+        if (cachedQuote && hasUsableCachedQuote) {
           setQuote(cachedQuote);
-          if (showLoader && hasUsableCachedQuote) {
+          if (showLoader) {
             setIsInitialLoading(false);
           }
-        }
-
-        if (hasUsableCachedQuote && !showLoader) {
-          beginBackgroundSync();
-          didStartBackgroundSync = true;
         }
 
         const latestQuote = await getLatestSymbolQuote(normalizedSymbol, {
@@ -933,25 +917,18 @@ export default function StockDetailScreen() {
         });
         setQuote(latestQuote);
       } finally {
-        if (didStartBackgroundSync) {
-          endBackgroundSync();
-        }
         if (showLoader) {
           setIsInitialLoading(false);
         }
       }
     },
-    [beginBackgroundSync, endBackgroundSync, normalizedSymbol]
+    [normalizedSymbol]
   );
-
-  const hasChartPointsRef = React.useRef(false);
-  hasChartPointsRef.current = chartSeries.points.length >= 2;
 
   const refreshChart = React.useCallback(
     async (range: StockChartRange, showLoader = false, forceLive = false) => {
       const requestId = chartRequestIdRef.current + 1;
       chartRequestIdRef.current = requestId;
-      let didStartBackgroundSync = false;
 
       if (normalizedSymbol.length === 0) {
         if (requestId === chartRequestIdRef.current) {
@@ -966,7 +943,7 @@ export default function StockDetailScreen() {
       if (memSeries && hasMemSeries) {
         setChartSeries(memSeries);
         setIsChartLoading(false);
-      } else if (showLoader && !hasChartPointsRef.current) {
+      } else if (showLoader) {
         setIsChartLoading(true);
       }
 
@@ -990,11 +967,6 @@ export default function StockDetailScreen() {
           }
         }
 
-        if (hasUsableCachedSeries) {
-          beginBackgroundSync();
-          didStartBackgroundSync = true;
-        }
-
         const latestSeries = await getLatestStockChartSeries(normalizedSymbol, range, {
           forceLive,
         });
@@ -1006,22 +978,18 @@ export default function StockDetailScreen() {
           }
         }
       } finally {
-        if (didStartBackgroundSync) {
-          endBackgroundSync();
-        }
         if (showLoader && requestId === chartRequestIdRef.current) {
           setIsChartLoading(false);
         }
       }
     },
-    [beginBackgroundSync, endBackgroundSync, normalizedSymbol]
+    [normalizedSymbol]
   );
 
   const refreshYearChart = React.useCallback(
     async (forceLive = false) => {
       const requestId = yearChartRequestIdRef.current + 1;
       yearChartRequestIdRef.current = requestId;
-      let didStartBackgroundSync = false;
 
       if (normalizedSymbol.length === 0) {
         if (requestId === yearChartRequestIdRef.current) {
@@ -1036,32 +1004,20 @@ export default function StockDetailScreen() {
         setYearChartSeries(cachedSeries);
       }
 
-      if (hasUsableCachedSeries) {
-        beginBackgroundSync();
-        didStartBackgroundSync = true;
-      }
-
-      try {
-        const latestSeries = await getLatestStockChartSeries(normalizedSymbol, "1Y", {
-          forceLive,
-        });
-        if (requestId === yearChartRequestIdRef.current) {
-          setYearChartSeries(latestSeries);
-        }
-      } finally {
-        if (didStartBackgroundSync) {
-          endBackgroundSync();
-        }
+      const latestSeries = await getLatestStockChartSeries(normalizedSymbol, "1Y", {
+        forceLive,
+      });
+      if (requestId === yearChartRequestIdRef.current) {
+        setYearChartSeries(latestSeries);
       }
     },
-    [beginBackgroundSync, endBackgroundSync, normalizedSymbol]
+    [normalizedSymbol]
   );
 
   const refreshCompanyDetail = React.useCallback(
     async (showLoader = false) => {
       const requestId = companyDetailRequestIdRef.current + 1;
       companyDetailRequestIdRef.current = requestId;
-      let didStartBackgroundSync = false;
 
       if (!shouldLoadCompanyDetail || normalizedSymbol.length === 0) {
         if (requestId === companyDetailRequestIdRef.current) {
@@ -1081,30 +1037,17 @@ export default function StockDetailScreen() {
           setCompanyDetail(cachedDetail);
         }
 
-        if (cachedDetail && !showLoader) {
-          beginBackgroundSync();
-          didStartBackgroundSync = true;
-        }
-
         const latestDetail = await getLatestCompanyDetail(normalizedSymbol);
         if (latestDetail && requestId === companyDetailRequestIdRef.current) {
           setCompanyDetail(latestDetail);
         }
       } finally {
-        if (didStartBackgroundSync) {
-          endBackgroundSync();
-        }
         if (showLoader && requestId === companyDetailRequestIdRef.current) {
           setIsCompanyDetailLoading(false);
         }
       }
     },
-    [
-      beginBackgroundSync,
-      endBackgroundSync,
-      normalizedSymbol,
-      shouldLoadCompanyDetail,
-    ]
+    [normalizedSymbol, shouldLoadCompanyDetail]
   );
 
   React.useEffect(() => {
@@ -1114,7 +1057,7 @@ export default function StockDetailScreen() {
 
   React.useEffect(() => {
     setSelectedChartPoint(null);
-    void refreshChart(chartRange, !hasChartPointsRef.current, false);
+    void refreshChart(chartRange, true, false);
   }, [chartRange, refreshChart]);
 
   React.useEffect(() => {
@@ -1334,6 +1277,8 @@ export default function StockDetailScreen() {
     [displayChange]
   );
 
+  const hasUsableQuote = hasUsableSymbolQuote(quote);
+  const hasQuoteData = hasUsableQuote || displayPrice > 0;
   const headerTitle = normalizedSymbol.length > 0 ? normalizedSymbol : "Stock Detail";
   const companyName =
     companyDetail?.companyName ?? symbolMeta?.name ?? "Unknown Company";
@@ -1452,19 +1397,23 @@ export default function StockDetailScreen() {
                 </Text>
 
                 <Text className="mt-4 text-4xl font-extrabold text-app-text dark:text-app-textDark">
-                  {formatPKRAmount(displayPrice)}
+                  {hasQuoteData ? formatPKRAmount(displayPrice) : "--"}
                 </Text>
                 <Text
                   className={[
                     "mt-1 text-sm font-semibold",
-                    getValueToneClassName(displayChange),
+                    hasQuoteData
+                      ? getValueToneClassName(displayChange)
+                      : "text-app-text dark:text-app-textDark opacity-60",
                   ]
                     .filter(Boolean)
                     .join(" ")}
                 >
-                  {`${formatPKRAmount(displayChange)} (${formatSignedPercentage(
-                    displayChangePct
-                  )})`}
+                  {hasQuoteData
+                    ? `${formatPKRAmount(displayChange)} (${formatSignedPercentage(
+                        displayChangePct
+                      )})`
+                    : "--"}
                 </Text>
               </View>
 
@@ -1474,17 +1423,34 @@ export default function StockDetailScreen() {
                     Performance
                   </Text>
                   <View className="items-end gap-1">
-                    <Text className="text-xs font-semibold text-app-text dark:text-app-textDark">
-                      {activePoint
-                        ? formatPointTimestamp(activePoint.timestamp, chartRange)
-                        : "--"}
-                    </Text>
+                    {isChartLoading && !activePoint ? (
+                      <AppSkeletonBlock width={68} height={14} borderRadius={6} />
+                    ) : (
+                      <Text className="text-xs font-semibold text-app-text dark:text-app-textDark">
+                        {activePoint
+                          ? formatPointTimestamp(activePoint.timestamp, chartRange)
+                          : "--"}
+                      </Text>
+                    )}
                   </View>
                 </View>
 
-                <Text className="mt-2 text-lg font-extrabold text-app-text dark:text-app-textDark">
-                  {activePoint ? formatPKRAmount(activePoint.price) : "PKR 0"}
-                </Text>
+                {isChartLoading && !activePoint ? (
+                  <AppSkeletonBlock
+                    className="mt-2"
+                    width={116}
+                    height={22}
+                    borderRadius={8}
+                  />
+                ) : (
+                  <Text className="mt-2 text-lg font-extrabold text-app-text dark:text-app-textDark">
+                    {activePoint
+                      ? formatPKRAmount(activePoint.price)
+                      : displayPrice > 0
+                        ? formatPKRAmount(displayPrice)
+                        : "--"}
+                  </Text>
+                )}
 
                 <View className="mt-3 flex-row flex-wrap gap-2">
                   {CHART_RANGE_OPTIONS.map((rangeOption) => (
@@ -1495,13 +1461,6 @@ export default function StockDetailScreen() {
                       onPress={() => setChartRange(rangeOption)}
                     />
                   ))}
-                </View>
-
-                <View className="mt-2 flex-row items-center justify-end">
-                  <AppBackgroundRefreshIndicator
-                    visible={isBackgroundSyncing}
-                    label="Refreshing"
-                  />
                 </View>
 
                 <View className="mt-4">
@@ -1523,15 +1482,21 @@ export default function StockDetailScreen() {
                   Stats
                 </Text>
                 <View className="mt-3 gap-2">
-                  <StatRow label="High" value={formatPKRAmount(quote.highPrice)} />
-                  <StatRow label="Low" value={formatPKRAmount(quote.lowPrice)} />
+                  <StatRow
+                    label="High"
+                    value={hasUsableQuote ? formatPKRAmount(quote.highPrice) : "--"}
+                  />
+                  <StatRow
+                    label="Low"
+                    value={hasUsableQuote ? formatPKRAmount(quote.lowPrice) : "--"}
+                  />
                   <StatRow
                     label="Previous"
-                    value={formatPKRAmount(quote.previousClose)}
+                    value={hasUsableQuote ? formatPKRAmount(quote.previousClose) : "--"}
                   />
                   <StatRow
                     label="Last Volume"
-                    value={formatCompactVolume(quote.lastVolume)}
+                    value={hasUsableQuote ? formatCompactVolume(quote.lastVolume) : "--"}
                   />
                   <StatRow
                     label="Updated"

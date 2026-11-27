@@ -103,10 +103,7 @@ export function AppSkeletonTextGroup({
 
 const CHART_SKELETON_VERTICAL_PADDING = 8;
 const SKELETON_LINE_VALUES = [
-  0.22, 0.34, 0.29, 0.44, 0.39, 0.56, 0.48, 0.62,
-  0.54, 0.46, 0.58, 0.69, 0.61, 0.72, 0.64, 0.53,
-  0.61, 0.74, 0.68, 0.81, 0.72, 0.63, 0.71, 0.59,
-  0.67, 0.79, 0.73, 0.86, 0.77, 0.83, 0.75, 0.88,
+  0.28, 0.46, 0.38, 0.62, 0.54, 0.76, 0.68, 0.84,
 ] as const;
 
 function buildSkeletonChartPath(width: number, height: number): string {
@@ -143,20 +140,9 @@ export function AppChartSkeleton({
   const { colorScheme } = useColorScheme();
   const isDarkMode = colorScheme === "dark";
   const [plotWidth, setPlotWidth] = React.useState(0);
-  const shimmerProgress = useSharedValue(0);
   const pulseProgress = useSharedValue(0);
 
   React.useEffect(() => {
-    shimmerProgress.value = 0;
-    shimmerProgress.value = withRepeat(
-      withTiming(1, {
-        duration: 1200,
-        easing: Easing.linear,
-      }),
-      -1,
-      false
-    );
-
     pulseProgress.value = 0;
     pulseProgress.value = withRepeat(
       withTiming(1, {
@@ -168,10 +154,9 @@ export function AppChartSkeleton({
     );
 
     return () => {
-      cancelAnimation(shimmerProgress);
       cancelAnimation(pulseProgress);
     };
-  }, [pulseProgress, shimmerProgress]);
+  }, [pulseProgress]);
 
   const handlePlotLayout = React.useCallback((event: LayoutChangeEvent) => {
     const nextWidth = Math.round(event.nativeEvent.layout.width);
@@ -188,13 +173,6 @@ export function AppChartSkeleton({
   const pulseStyle = useAnimatedStyle(() => ({
     opacity: 0.45 + pulseProgress.value * 0.55,
   }));
-
-  const shimmerStyle = useAnimatedStyle(() => {
-    const translateX = -220 + shimmerProgress.value * 740;
-    return {
-      transform: [{ translateX }, { rotateZ: "13deg" }],
-    };
-  });
 
   const skeletonStrokeColor = isDarkMode
     ? APP_COLORS.brand.white
@@ -229,12 +207,6 @@ export function AppChartSkeleton({
             </Svg>
           </Animated.View>
         ) : null}
-
-        <Animated.View
-          pointerEvents="none"
-          className="absolute -bottom-2 -top-2 w-40 bg-brand-white/60 opacity-40 dark:bg-brand-white/15 dark:opacity-30"
-          style={shimmerStyle}
-        />
       </View>
     </View>
   );

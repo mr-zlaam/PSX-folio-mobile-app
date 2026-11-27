@@ -4,6 +4,7 @@ import { useDeferredFocusEffect } from "@/src/lib/use-deferred-focus-effect";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import {
   AppState,
+  Platform,
   RefreshControl,
   ScrollView,
   Text,
@@ -12,7 +13,6 @@ import {
 } from "react-native";
 
 import * as DocumentPicker from "expo-document-picker";
-import { File, Paths } from "expo-file-system";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -32,6 +32,7 @@ import {
 } from "@/components/ui/app-skeleton";
 import ShariahChip from "@/components/ui/shariah-chip";
 import {
+  exportPortfolioBackupCsv,
   exportPortfolioWorkbookBackup,
   importPortfolioWorkbookBackupFromFile,
 } from "@/src/features/backup/portfolio-workbook-backup";
@@ -41,6 +42,7 @@ import {
   getPortfolioHoldingsWithLatestQuotes,
   PortfolioHolding,
 } from "@/src/features/portfolio/portfolio-data";
+import { hasUsablePortfolioHoldingQuote } from "@/src/features/trade/quote-availability";
 import { getCachedDpsMarketStatus } from "@/src/features/market/dps-market-status";
 import { subscribeToTradeMutations } from "@/src/features/trade/trade-events";
 import {
@@ -74,6 +76,7 @@ type SectorAggregate = {
   pnlPct: number;
   sharePct: number;
   holdingCount: number;
+  hasUsableQuotes: boolean;
 };
 
 function getValueToneClassName(value: number): string {
@@ -123,7 +126,10 @@ function isCompactPkrValue(value: number): boolean {
 
 function buildSectorAggregates(holdings: PortfolioHolding[]): SectorAggregate[] {
   const totalValue = holdings.reduce((sum, holding) => sum + holding.marketValue, 0);
-  const bySector = new Map<string, Omit<SectorAggregate, "pnlPct" | "sharePct">>();
+  const bySector = new Map<
+    string,
+    Omit<SectorAggregate, "pnlPct" | "sharePct">
+  >();
 
   for (const holding of holdings) {
     const sectorName = holding.sectorName?.trim().length
@@ -135,11 +141,15 @@ function buildSectorAggregates(holdings: PortfolioHolding[]): SectorAggregate[] 
       value: 0,
       pnl: 0,
       holdingCount: 0,
+      hasUsableQuotes: false,
     };
 
     current.value += holding.marketValue;
     current.pnl += holding.pnl;
     current.holdingCount += 1;
+    if (hasUsablePortfolioHoldingQuote(holding)) {
+      current.hasUsableQuotes = true;
+    }
 
     bySector.set(sectorName, current);
   }
@@ -225,20 +235,26 @@ function CompactHoldingCard({
   displayMode,
   totalInvested,
   isShariahCompliant,
+  isFetchingQuotes,
   onPress,
 }: {
   holding: PortfolioHolding;
   displayMode: PortfolioDisplayMode;
   totalInvested: number;
   isShariahCompliant: boolean;
+  isFetchingQuotes: boolean;
   onPress: () => void;
 }) {
-  const changeValueText =
-    displayMode === "price"
+  const hasUsableQuote = hasUsablePortfolioHoldingQuote(holding);
+  const isQuotePending = !hasUsableQuote && isFetchingQuotes;
+  const changeValueText = !hasUsableQuote
+    ? "--"
+    : displayMode === "price"
       ? formatSignedPriceDelta(holding.priceDiff)
       : formatSignedPercentage(holding.priceDiffPct);
-  const changeToneClassName =
-    displayMode === "price"
+  const changeToneClassName = !hasUsableQuote
+    ? "text-app-text dark:text-app-textDark opacity-60"
+    : displayMode === "price"
       ? getValueToneClassName(holding.priceDiff)
       : getValueToneClassName(holding.priceDiffPct);
   const investedSharePct =
@@ -255,14 +271,17 @@ function CompactHoldingCard({
   const currentSharePct =
     totalInvested === 0 ? 0 : (holding.marketValue / totalInvested) * 100;
   const isCurrentCompact = isPriceMode && isCompactPkrValue(holding.marketValue);
-  const currentValueText =
-    isPriceMode
+  const currentValueText = !hasUsableQuote
+    ? "--"
+    : isPriceMode
       ? isCurrentCompact
         ? formatCompactPKRAmount(holding.marketValue, { compactFrom: 100_000 })
         : formatPKRAmount(holding.marketValue)
       : formatUnsignedPercentage(currentSharePct);
   const currentLabel = isPriceMode ? "Current" : "Current Value";
-  const currentValueToneClassName = getValueToneClassName(holding.pnl);
+  const currentValueToneClassName = !hasUsableQuote
+    ? "text-app-text dark:text-app-textDark opacity-60"
+    : getValueToneClassName(holding.pnl);
   const [activeMetricTooltipKey, setActiveMetricTooltipKey] = React.useState<
     "invested" | "current" | null
   >(null);
@@ -317,16 +336,30 @@ function CompactHoldingCard({
         </View>
 
         <View className="items-end">
-          <Text className="text-2xl font-extrabold text-app-text dark:text-app-textDark">
-            {holding.currentPrice.toFixed(2)}
-          </Text>
-          <Text
-            className={["mt-1 text-base font-extrabold", changeToneClassName]
-              .filter(Boolean)
-              .join(" ")}
-          >
-            {changeValueText}
-          </Text>
+          {isQuotePending ? (
+            <>
+              <AppSkeletonBlock width={72} height={24} borderRadius={8} />
+              <AppSkeletonBlock
+                className="mt-1.5"
+                width={56}
+                height={16}
+                borderRadius={6}
+              />
+            </>
+          ) : (
+            <>
+              <Text className="text-2xl font-extrabold text-app-text dark:text-app-textDark">
+                {hasUsableQuote ? holding.currentPrice.toFixed(2) : "--"}
+              </Text>
+              <Text
+                className={["mt-1 text-base font-extrabold", changeToneClassName]
+                  .filter(Boolean)
+                  .join(" ")}
+              >
+                {changeValueText}
+              </Text>
+            </>
+          )}
         </View>
       </View>
 
@@ -335,36 +368,52 @@ function CompactHoldingCard({
           <Text className="text-[11px] font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark">
             High
           </Text>
-          <Text className="text-sm font-bold text-app-text dark:text-app-textDark">
-            {holding.highPrice.toFixed(2)}
-          </Text>
+          {isQuotePending ? (
+            <AppSkeletonBlock className="mt-1" width={48} height={14} borderRadius={6} />
+          ) : (
+            <Text className="text-sm font-bold text-app-text dark:text-app-textDark">
+              {hasUsableQuote ? holding.highPrice.toFixed(2) : "--"}
+            </Text>
+          )}
         </View>
 
         <View>
           <Text className="text-[11px] font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark">
             Low
           </Text>
-          <Text className="text-sm font-bold text-app-text dark:text-app-textDark">
-            {holding.lowPrice.toFixed(2)}
-          </Text>
+          {isQuotePending ? (
+            <AppSkeletonBlock className="mt-1" width={48} height={14} borderRadius={6} />
+          ) : (
+            <Text className="text-sm font-bold text-app-text dark:text-app-textDark">
+              {hasUsableQuote ? holding.lowPrice.toFixed(2) : "--"}
+            </Text>
+          )}
         </View>
 
         <View>
           <Text className="text-[11px] font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark">
             Volume
           </Text>
-          <Text className="text-sm font-bold text-app-text dark:text-app-textDark">
-            {formatCompactNumber(holding.lastVolume)}
-          </Text>
+          {isQuotePending ? (
+            <AppSkeletonBlock className="mt-1" width={48} height={14} borderRadius={6} />
+          ) : (
+            <Text className="text-sm font-bold text-app-text dark:text-app-textDark">
+              {hasUsableQuote ? formatCompactNumber(holding.lastVolume) : "--"}
+            </Text>
+          )}
         </View>
 
         <View>
           <Text className="text-[11px] font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark">
             LDC
           </Text>
-          <Text className="text-sm font-bold text-app-text dark:text-app-textDark">
-            {holding.previousClose.toFixed(2)}
-          </Text>
+          {isQuotePending ? (
+            <AppSkeletonBlock className="mt-1" width={48} height={14} borderRadius={6} />
+          ) : (
+            <Text className="text-sm font-bold text-app-text dark:text-app-textDark">
+              {hasUsableQuote ? holding.previousClose.toFixed(2) : "--"}
+            </Text>
+          )}
         </View>
       </View>
 
@@ -412,20 +461,24 @@ function CompactHoldingCard({
               </View>
             ) : null}
             <TouchableOpacity
-              activeOpacity={isPriceMode && isCurrentCompact ? 0.82 : 1}
-              disabled={!(isPriceMode && isCurrentCompact)}
+              activeOpacity={isPriceMode && isCurrentCompact && hasUsableQuote ? 0.82 : 1}
+              disabled={!(isPriceMode && isCurrentCompact && hasUsableQuote)}
               onPress={() => showMetricTooltip("current")}
             >
-              <Text
-                className={[
-                  "text-sm font-extrabold",
-                  currentValueToneClassName,
-                ]
-                  .filter(Boolean)
-                  .join(" ")}
-              >
-                {currentValueText}
-              </Text>
+              {isQuotePending ? (
+                <AppSkeletonBlock width={68} height={14} borderRadius={6} />
+              ) : (
+                <Text
+                  className={[
+                    "text-sm font-extrabold",
+                    currentValueToneClassName,
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                >
+                  {currentValueText}
+                </Text>
+              )}
             </TouchableOpacity>
           </View>
         </View>
@@ -437,14 +490,18 @@ function CompactHoldingCard({
 function SectorCard({
   sector,
   displayMode,
+  isFetchingQuotes,
   onPress,
 }: {
   sector: SectorAggregate;
   displayMode: PortfolioDisplayMode;
+  isFetchingQuotes: boolean;
   onPress: () => void;
 }) {
-  const headlineValue =
-    displayMode === "price"
+  const isSectorQuotePending = !sector.hasUsableQuotes && isFetchingQuotes;
+  const headlineValue = !sector.hasUsableQuotes
+    ? "--"
+    : displayMode === "price"
       ? formatPKRAmount(sector.value)
       : formatUnsignedPercentage(sector.sharePct);
   const headlineLabel = displayMode === "price" ? "Total Value" : "Portfolio Share";
@@ -466,9 +523,13 @@ function SectorCard({
         </View>
 
         <View className="items-end">
-          <Text className="text-lg font-extrabold text-app-text dark:text-app-textDark">
-            {headlineValue}
-          </Text>
+          {isSectorQuotePending ? (
+            <AppSkeletonBlock width={78} height={18} borderRadius={7} />
+          ) : (
+            <Text className="text-lg font-extrabold text-app-text dark:text-app-textDark">
+              {headlineValue}
+            </Text>
+          )}
           <Text className="mt-1 text-xs font-semibold text-app-text dark:text-app-textDark">
             {headlineLabel}
           </Text>
@@ -479,13 +540,22 @@ function SectorCard({
         <Text className="text-xs font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark">
           Profit / Loss
         </Text>
-        <Text
-          className={["text-sm font-extrabold", getValueToneClassName(sector.pnl)]
-            .filter(Boolean)
-            .join(" ")}
-        >
-          {formatSignedPercentage(sector.pnlPct)}
-        </Text>
+        {isSectorQuotePending ? (
+          <AppSkeletonBlock width={58} height={14} borderRadius={6} />
+        ) : (
+          <Text
+            className={[
+              "text-sm font-extrabold",
+              sector.hasUsableQuotes
+                ? getValueToneClassName(sector.pnl)
+                : "text-app-text dark:text-app-textDark opacity-60",
+            ]
+              .filter(Boolean)
+              .join(" ")}
+          >
+            {sector.hasUsableQuotes ? formatSignedPercentage(sector.pnlPct) : "--"}
+          </Text>
+        )}
       </View>
     </TouchableOpacity>
   );
@@ -499,6 +569,7 @@ export default function PortfolioTabScreen() {
   const isDarkMode = colorScheme === "dark";
   const [holdings, setHoldings] = React.useState<PortfolioHolding[]>([]);
   const [isInitialLoading, setIsInitialLoading] = React.useState(true);
+  const [isFetchingQuotes, setIsFetchingQuotes] = React.useState(false);
   const [isRefreshing, setIsRefreshing] = React.useState(false);
   const [isBackupBusy, setIsBackupBusy] = React.useState(false);
   const [groupingMode, setGroupingMode] = React.useState<PortfolioGroupingMode>("companies");
@@ -530,21 +601,21 @@ export default function PortfolioTabScreen() {
       setIsInitialLoading(true);
     }
 
-    let hasUsableCachedHoldings = false;
+    let hasAllUsableCachedQuotes = false;
     try {
       if (preferCachedFirst) {
         const cachedHoldings = await getPortfolioHoldingsWithCachedQuotes();
-        setHoldings(cachedHoldings);
-        hasUsableCachedHoldings =
+        const hasAnyUsableCachedQuote =
           cachedHoldings.length === 0 ||
-          cachedHoldings.some((holding) => {
-            return (
-              holding.asOf !== null ||
-              holding.currentPrice > 0 ||
-              holding.previousClose > 0
-            );
-          });
-        if (showLoader && hasUsableCachedHoldings) {
+          cachedHoldings.some(hasUsablePortfolioHoldingQuote);
+        hasAllUsableCachedQuotes = cachedHoldings.every(
+          hasUsablePortfolioHoldingQuote
+        );
+
+        if (!showLoader || hasAnyUsableCachedQuote) {
+          setHoldings(cachedHoldings);
+        }
+        if (showLoader && hasAnyUsableCachedQuote) {
           setIsInitialLoading(false);
         }
       }
@@ -560,16 +631,18 @@ export default function PortfolioTabScreen() {
       }
 
       const shouldFetchLiveQuotes =
-        forceLive || isMarketOpen || !hasUsableCachedHoldings;
+        forceLive || isMarketOpen || !hasAllUsableCachedQuotes;
       if (!shouldFetchLiveQuotes) {
         return;
       }
 
+      setIsFetchingQuotes(true);
       const latestHoldings = await getPortfolioHoldingsWithLatestQuotes({
         forceLive,
       });
       setHoldings(latestHoldings);
     } finally {
+      setIsFetchingQuotes(false);
       if (showLoader) {
         setIsInitialLoading(false);
       }
@@ -725,48 +798,32 @@ export default function PortfolioTabScreen() {
 
     setIsBackupBusy(true);
     try {
-      const header = "Symbol,Company,Sector,Units,Avg Price,Invested,Current Price,Market Value,P&L,P&L %";
-      const rows = holdings.map((h) =>
-        [
-          h.symbol,
-          `"${h.companyName.replace(/"/g, '""')}"`,
-          `"${h.sectorName.replace(/"/g, '""')}"`,
-          h.units,
-          h.averageBuyPrice.toFixed(2),
-          h.invested.toFixed(2),
-          h.currentPrice.toFixed(2),
-          h.marketValue.toFixed(2),
-          h.pnl.toFixed(2),
-          `${h.pnlPct.toFixed(2)}%`,
-        ].join(",")
-      );
-      const csv = `${header}\n${rows.join("\n")}`;
-      const file = new File(Paths.cache, `portfolio_${Date.now()}.csv`);
-      file.create();
-      file.write(csv);
+      const exportSummary = await exportPortfolioBackupCsv();
       const sharingAvailable = await Sharing.isAvailableAsync();
       if (sharingAvailable) {
-        await Sharing.shareAsync(file.uri, {
+        await Sharing.shareAsync(exportSummary.fileUri, {
           mimeType: "text/csv",
-          dialogTitle: "Export Portfolio CSV",
+          dialogTitle: "Export Portfolio CSV Backup",
+          UTI: "public.comma-separated-values-text",
         });
       }
       setBackupNotice({
-        title: "CSV Exported",
-        message: `Portfolio exported with ${holdings.length} holdings.`,
+        title: "CSV Backup Exported",
+        message: `Backup file prepared with ${exportSummary.rows} rows.`,
         tone: "success",
       });
     } catch (error) {
       setBackupNotice({
         title: "Export Failed",
-        message: error instanceof Error ? error.message : "Unable to export CSV.",
+        message:
+          error instanceof Error ? error.message : "Unable to export CSV.",
         tone: "error",
       });
     } finally {
       setIsBackupBusy(false);
       exportSheetRef.current?.dismiss();
     }
-  }, [holdings, isBackupBusy]);
+  }, [isBackupBusy]);
 
   const handleExportPdf = React.useCallback(async () => {
     if (isBackupBusy) {
@@ -927,7 +984,7 @@ export default function PortfolioTabScreen() {
     try {
       const pickerResult = await DocumentPicker.getDocumentAsync({
         type: "*/*",
-        copyToCacheDirectory: true,
+        copyToCacheDirectory: Platform.OS !== "android",
         multiple: false,
       });
 
@@ -940,9 +997,11 @@ export default function PortfolioTabScreen() {
         throw new Error("Selected file is not accessible.");
       }
 
-      const importSummary = await importPortfolioWorkbookBackupFromFile(
-        selectedAsset.uri
-      );
+      const importSummary = await importPortfolioWorkbookBackupFromFile({
+        uri: selectedAsset.uri,
+        base64: selectedAsset.base64,
+        file: selectedAsset.file,
+      });
       await refreshPortfolio();
 
       setBackupNotice({
@@ -1092,6 +1151,7 @@ export default function PortfolioTabScreen() {
                   displayMode={displayMode}
                   totalInvested={totalInvested}
                   isShariahCompliant={isShariahCompliantSymbol(holding.symbol)}
+                  isFetchingQuotes={isFetchingQuotes}
                   onPress={() => handleOpenHolding(holding.symbol)}
                 />
               ))}
@@ -1103,6 +1163,7 @@ export default function PortfolioTabScreen() {
                   key={sector.sectorName}
                   sector={sector}
                   displayMode={displayMode}
+                  isFetchingQuotes={isFetchingQuotes}
                   onPress={() => handleOpenSector(sector.sectorName)}
                 />
               ))}
@@ -1223,10 +1284,10 @@ export default function PortfolioTabScreen() {
               />
               <View className="flex-1">
                 <Text className="text-sm font-bold text-app-text dark:text-app-textDark">
-                  CSV
+                  CSV (Backup)
                 </Text>
                 <Text className="text-xs text-app-text dark:text-app-textDark opacity-60">
-                  Holdings data as comma-separated values
+                  Full CSV backup with trades, deposits &amp; dividends
                 </Text>
               </View>
               <MaterialCommunityIcons

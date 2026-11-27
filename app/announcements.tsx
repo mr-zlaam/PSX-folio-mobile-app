@@ -209,6 +209,9 @@ export default function AnnouncementsScreen() {
 
         if (cachedSnapshot) {
           setSnapshot(cachedSnapshot);
+          if (showLoader && cachedSnapshot.items.length > 0) {
+            setIsInitialLoading(false);
+          }
         } else {
           setSnapshot(buildEmptySnapshot(selectedSourceKey));
         }
@@ -320,17 +323,19 @@ export default function AnnouncementsScreen() {
             </TouchableOpacity>
           </View>
 
-          <View className="rounded-3xl bg-brand-white px-4 py-4 shadow-md shadow-app-highlight/30 dark:shadow-none dark:border dark:border-app-highlightDark/25 dark:bg-brand-white/10">
-            <Text className="text-xs font-bold uppercase tracking-wider text-app-highlight dark:text-app-highlightDark">
-              {selectedSourceDefinition.label}
-            </Text>
-            <Text className="mt-2 text-sm font-semibold text-app-text dark:text-app-textDark">
-              {announcementItems.length} item{announcementItems.length === 1 ? "" : "s"}
-            </Text>
-            <Text className="mt-1 text-[11px] font-semibold text-text-light dark:text-text-dark">
-              Updated {formatUpdatedAt(snapshot.asOf)}
-            </Text>
-          </View>
+          {!isInitialLoading ? (
+            <View className="rounded-3xl bg-brand-white px-4 py-4 shadow-md shadow-app-highlight/30 dark:shadow-none dark:border dark:border-app-highlightDark/25 dark:bg-brand-white/10">
+              <Text className="text-xs font-bold uppercase tracking-wider text-app-highlight dark:text-app-highlightDark">
+                {selectedSourceDefinition.label}
+              </Text>
+              <Text className="mt-2 text-sm font-semibold text-app-text dark:text-app-textDark">
+                {announcementItems.length} item{announcementItems.length === 1 ? "" : "s"}
+              </Text>
+              <Text className="mt-1 text-[11px] font-semibold text-text-light dark:text-text-dark">
+                Updated {formatUpdatedAt(snapshot.asOf)}
+              </Text>
+            </View>
+          ) : null}
 
           {isInitialLoading ? (
             <View style={{ minHeight: loadingSkeletonMinHeight }} className="gap-3">

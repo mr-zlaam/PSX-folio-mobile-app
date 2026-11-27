@@ -57,7 +57,7 @@ type RawColumn =
   | "finalAmount"
   | "taxpayerProfile";
 
-type RawRow = Partial<Record<RawColumn, string>> & {
+export type RawRow = Partial<Record<RawColumn, string>> & {
   entity?: RawEntity;
 };
 
@@ -82,6 +82,15 @@ export type WorkbookExportSummary = {
   fileUri: string;
   fileName: string;
   rows: number;
+};
+
+export type BackupFileSource = {
+  uri: string;
+  base64?: string | null;
+  file?: {
+    arrayBuffer?: () => Promise<ArrayBuffer>;
+    text?: () => Promise<string>;
+  } | null;
 };
 
 const RAW_COLUMNS: readonly RawColumn[] = [
@@ -1334,6 +1343,28 @@ function extractBackupRecordsFromTables(
   return hasAnyBackupData(combined) ? combined : null;
 }
 
+function formatCsvCell(rawValue: string): string {
+  if (rawValue.includes("\"")) {
+    return `"${rawValue.replace(/"/g, "\"\"")}"`;
+  }
+  if (
+    rawValue.includes(",") ||
+    rawValue.includes("\n") ||
+    rawValue.includes("\r")
+  ) {
+    return `"${rawValue}"`;
+  }
+  return rawValue;
+}
+
+export function buildCsvBackupContent(rawRows: RawRow[]): string {
+  const headerLine = RAW_COLUMNS.map((column) => formatCsvCell(column)).join(",");
+  const dataLines = rawRows.map((row) =>
+    RAW_COLUMNS.map((column) => formatCsvCell(row[column] ?? "")).join(",")
+  );
+  return `${headerLine}\n${dataLines.join("\n")}`;
+}
+
 export async function exportPortfolioWorkbookBackup(): Promise<WorkbookExportSummary> {
   const snapshot = await readBackupSnapshot();
   const rawRows = buildRawRows(snapshot);
@@ -1348,6 +1379,28 @@ export async function exportPortfolioWorkbookBackup(): Promise<WorkbookExportSum
   const fileName = `psx-folio-portfolio-backup-${timestampSafe}.xls`;
   const fileUri = `${baseDirectory}${fileName}`;
   await FileSystem.writeAsStringAsync(fileUri, workbookHtml);
+
+  return {
+    fileUri,
+    fileName,
+    rows: rawRows.length,
+  };
+}
+
+export async function exportPortfolioBackupCsv(): Promise<WorkbookExportSummary> {
+  const snapshot = await readBackupSnapshot();
+  const rawRows = buildRawRows(snapshot);
+  const csvContent = buildCsvBackupContent(rawRows);
+
+  const baseDirectory = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
+  if (!baseDirectory) {
+    throw new Error("Unable to access local storage directory.");
+  }
+
+  const timestampSafe = snapshot.exportedAt.replace(/[:.]/g, "-");
+  const fileName = `psx-folio-portfolio-backup-${timestampSafe}.csv`;
+  const fileUri = `${baseDirectory}${fileName}`;
+  await FileSystem.writeAsStringAsync(fileUri, csvContent);
 
   return {
     fileUri,
@@ -1384,43 +1437,102 @@ async function importWorkbookContent(workbookContent: string): Promise<WorkbookI
   return applyParsedBackupData(parsed);
 }
 
-function parseCsvLine(line: string): string[] {
-  const result: string[] = [];
-  let current = "";
+function detectCsvDelimiter(content: string): "," | ";" {
   let inQuotes = false;
+  let hasComma = false;
+  let hasSemicolon = false;
 
-  for (let index = 0; index < line.length; index += 1) {
-    const ch = line[index];
-    if (ch === '"') {
-      if (inQuotes && line[index + 1] === '"') {
-        current += '"';
+  for (let index = 0; index < content.length; index += 1) {
+    const ch = content[index];
+    const next = content[index + 1];
+    if (ch === "\"") {
+      if (inQuotes && next === "\"") {
         index += 1;
       } else {
         inQuotes = !inQuotes;
       }
-    } else if (ch === "," && !inQuotes) {
-      result.push(current.trim());
-      current = "";
-    } else {
-      current += ch;
+      continue;
+    }
+    if (!inQuotes && (ch === "\n" || ch === "\r")) {
+      if (hasComma || hasSemicolon) {
+        break;
+      }
+      continue;
+    }
+    if (!inQuotes) {
+      if (ch === ",") {
+        hasComma = true;
+      } else if (ch === ";") {
+        hasSemicolon = true;
+      }
     }
   }
-  result.push(current.trim());
-  return result;
+
+  return !hasComma && hasSemicolon ? ";" : ",";
+}
+
+function parseCsvRows(rawContent: string): string[][] {
+  const content = rawContent.replace(/^\uFEFF/, "");
+  if (content.trim().length === 0) {
+    return [];
+  }
+
+  const delimiter = detectCsvDelimiter(content);
+  const rows: string[][] = [];
+  let currentRow: string[] = [];
+  let currentCell = "";
+  let inQuotes = false;
+
+  for (let index = 0; index < content.length; index += 1) {
+    const ch = content[index];
+    const next = content[index + 1];
+
+    if (ch === "\"") {
+      if (inQuotes && next === "\"") {
+        currentCell += "\"";
+        index += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+      continue;
+    }
+
+    if (ch === delimiter && !inQuotes) {
+      currentRow.push(currentCell.trim());
+      currentCell = "";
+      continue;
+    }
+
+    if ((ch === "\n" || ch === "\r") && !inQuotes) {
+      if (ch === "\r" && next === "\n") {
+        index += 1;
+      }
+      currentRow.push(currentCell.trim());
+      if (currentRow.some((cell) => cell.length > 0)) {
+        rows.push(currentRow);
+      }
+      currentRow = [];
+      currentCell = "";
+      continue;
+    }
+
+    currentCell += ch;
+  }
+
+  currentRow.push(currentCell.trim());
+  if (currentRow.some((cell) => cell.length > 0)) {
+    rows.push(currentRow);
+  }
+
+  return rows;
 }
 
 function tryParseBackupFromCsv(content: string): ParsedBackupData | null {
-  const lines = content
-    .replace(/\r\n/g, "\n")
-    .replace(/\r/g, "\n")
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
-  if (lines.length < 2) {
+  const allRows = parseCsvRows(content);
+  if (allRows.length < 2) {
     return null;
   }
 
-  const allRows = lines.map((line) => parseCsvLine(line));
   const extracted = extractBackupRecordsFromTables([
     { name: "csv", rows: allRows },
   ]);
@@ -1521,29 +1633,171 @@ function decodeBase64ToBytes(base64: string): Uint8Array {
   return bytes.subarray(0, writeIdx);
 }
 
-async function readBackupFilePayload(
-  fileUri: string
+function formatReadError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function toUint8Array(value: unknown): Uint8Array | null {
+  if (!value) {
+    return null;
+  }
+  if (value instanceof Uint8Array) {
+    return value.length > 0 ? value : null;
+  }
+  if (value instanceof ArrayBuffer) {
+    return value.byteLength > 0 ? new Uint8Array(value) : null;
+  }
+  if (ArrayBuffer.isView(value)) {
+    return value.byteLength > 0
+      ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+      : null;
+  }
+  if (Array.isArray(value)) {
+    return value.length > 0 ? Uint8Array.from(value) : null;
+  }
+  return null;
+}
+
+function readUriWithXhrArrayBuffer(fileUri: string): Promise<Uint8Array | null> {
+  if (typeof XMLHttpRequest === "undefined") {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    try {
+      const xhr = new XMLHttpRequest();
+      xhr.responseType = "arraybuffer";
+      xhr.onload = () => {
+        if (xhr.status === 0 || (xhr.status >= 200 && xhr.status < 300)) {
+          resolve(toUint8Array(xhr.response));
+        } else {
+          resolve(null);
+        }
+      };
+      xhr.onerror = () => resolve(null);
+      xhr.onabort = () => resolve(null);
+      xhr.ontimeout = () => resolve(null);
+      xhr.open("GET", fileUri, true);
+      xhr.send();
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function readUriWithFetchBytes(
+  fileUri: string,
+  errors: string[]
+): Promise<Uint8Array | null> {
+  if (typeof fetch === "function") {
+    try {
+      const response = await fetch(fileUri);
+      if (response.ok || response.status === 0) {
+        const buffer = await response.arrayBuffer();
+        const bytes = toUint8Array(buffer);
+        if (bytes) {
+          return bytes;
+        }
+      }
+    } catch (error) {
+      errors.push(`fetch:${formatReadError(error)}`);
+    }
+  }
+
+  try {
+    const expoFetchModule = await import("expo/fetch");
+    if (typeof expoFetchModule?.fetch === "function") {
+      const response = await expoFetchModule.fetch(fileUri);
+      if (response.ok || response.status === 0) {
+        const buffer = await response.arrayBuffer();
+        const bytes = toUint8Array(buffer);
+        if (bytes) {
+          return bytes;
+        }
+      }
+    }
+  } catch (error) {
+    errors.push(`expoFetch:${formatReadError(error)}`);
+  }
+
+  return null;
+}
+
+export async function readBackupFilePayload(
+  source: string | BackupFileSource
 ): Promise<{ bytes: Uint8Array | null; text: string }> {
+  const fileUri = typeof source === "string" ? source : source.uri;
+  const sourceBase64 = typeof source === "string" ? null : source.base64;
+  const sourceFile = typeof source === "string" ? null : source.file;
+  const errors: string[] = [];
+
   let bytes: Uint8Array | null = null;
   let text = "";
 
-  try {
-    const expoFile = new ExpoFile(fileUri);
-    bytes = await expoFile.bytes();
-  } catch {
-    bytes = null;
+  if (typeof sourceBase64 === "string" && sourceBase64.length > 0) {
+    const stripped = sourceBase64.replace(/^data:[^;]+;base64,/i, "");
+    const decoded = decodeBase64ToBytes(stripped);
+    if (decoded.length > 0) {
+      bytes = decoded;
+    }
   }
 
-  if (!bytes || bytes.length === 0) {
+  if (!bytes && sourceFile && typeof sourceFile.arrayBuffer === "function") {
     try {
-      const base64Content = await FileSystem.readAsStringAsync(fileUri, {
-        encoding: FileSystem.EncodingType.Base64,
-      });
-      if (base64Content.length > 0) {
-        bytes = decodeBase64ToBytes(base64Content);
+      bytes = toUint8Array(await sourceFile.arrayBuffer());
+    } catch (error) {
+      errors.push(`webFile.arrayBuffer:${formatReadError(error)}`);
+    }
+  }
+
+  if (!bytes && fileUri.length > 0) {
+    try {
+      const expoFile = new ExpoFile(fileUri);
+      bytes = toUint8Array(await expoFile.bytes());
+    } catch (error) {
+      errors.push(`expoFile.bytes:${formatReadError(error)}`);
+    }
+  }
+
+  if (!bytes && fileUri.length > 0) {
+    try {
+      const expoFile = new ExpoFile(fileUri);
+      const base64Content = await expoFile.base64();
+      if (typeof base64Content === "string" && base64Content.length > 0) {
+        const decoded = decodeBase64ToBytes(base64Content);
+        if (decoded.length > 0) {
+          bytes = decoded;
+        }
       }
-    } catch {
-      // Fall through to UTF-8 text reading.
+    } catch (error) {
+      errors.push(`expoFile.base64:${formatReadError(error)}`);
+    }
+  }
+
+  if (!bytes && fileUri.length > 0) {
+    try {
+      const base64Encoding = FileSystem.EncodingType?.Base64 ?? "base64";
+      const base64Content = await FileSystem.readAsStringAsync(fileUri, {
+        encoding: base64Encoding,
+      });
+      if (typeof base64Content === "string" && base64Content.length > 0) {
+        const decoded = decodeBase64ToBytes(base64Content);
+        if (decoded.length > 0) {
+          bytes = decoded;
+        }
+      }
+    } catch (error) {
+      errors.push(`legacy.base64:${formatReadError(error)}`);
+    }
+  }
+
+  if (!bytes && fileUri.length > 0) {
+    bytes = await readUriWithFetchBytes(fileUri, errors);
+  }
+
+  if (!bytes && fileUri.length > 0) {
+    bytes = await readUriWithXhrArrayBuffer(fileUri);
+    if (!bytes) {
+      errors.push("xhr:empty");
     }
   }
 
@@ -1552,31 +1806,46 @@ async function readBackupFilePayload(
   }
 
   if (text.length === 0 && (!bytes || !isZipArchiveBytes(bytes))) {
-    try {
-      const expoFile = new ExpoFile(fileUri);
-      text = await expoFile.text();
-    } catch {
+    if (sourceFile && typeof sourceFile.text === "function") {
       try {
-        text = await FileSystem.readAsStringAsync(fileUri, {
-          encoding: FileSystem.EncodingType.UTF8,
-        });
-      } catch {
-        // Handled below.
+        text = await sourceFile.text();
+      } catch (error) {
+        errors.push(`webFile.text:${formatReadError(error)}`);
+      }
+    }
+
+    if (text.length === 0 && fileUri.length > 0) {
+      try {
+        const expoFile = new ExpoFile(fileUri);
+        text = await expoFile.text();
+      } catch (error) {
+        errors.push(`expoFile.text:${formatReadError(error)}`);
+        try {
+          const utf8Encoding = FileSystem.EncodingType?.UTF8 ?? "utf8";
+          text = await FileSystem.readAsStringAsync(fileUri, {
+            encoding: utf8Encoding,
+          });
+        } catch (legacyError) {
+          errors.push(`legacy.utf8:${formatReadError(legacyError)}`);
+        }
       }
     }
   }
 
   if ((!bytes || bytes.length === 0) && text.length === 0) {
-    throw new Error("Unable to read backup file.");
+    console.warn("Backup file read failed:", fileUri, errors);
+    const firstError = errors[0] ? ` (${errors[0]})` : "";
+    throw new Error(`Unable to read backup file.${firstError}`);
   }
 
   return { bytes, text };
 }
 
-export async function importPortfolioWorkbookBackupFromFile(
-  fileUri: string
-): Promise<WorkbookImportSummary> {
-  const { bytes, text: workbookContent } = await readBackupFilePayload(fileUri);
+export async function parseBackupWorkbookPayload(payload: {
+  bytes: Uint8Array | null;
+  text: string;
+}): Promise<WorkbookImportSummary> {
+  const { bytes, text: workbookContent } = payload;
 
   if (bytes && isZipArchiveBytes(bytes)) {
     const xlsxTables = parseXlsxArchiveTables(bytes);
@@ -1618,4 +1887,11 @@ export async function importPortfolioWorkbookBackupFromFile(
   throw new Error(
     "Unsupported backup format. Please select an XLS, XLSX, or CSV backup exported from this app."
   );
+}
+
+export async function importPortfolioWorkbookBackupFromFile(
+  fileSource: string | BackupFileSource
+): Promise<WorkbookImportSummary> {
+  const payload = await readBackupFilePayload(fileSource);
+  return parseBackupWorkbookPayload(payload);
 }

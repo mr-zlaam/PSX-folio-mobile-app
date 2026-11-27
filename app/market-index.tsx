@@ -1,5 +1,4 @@
 import StockLineChart from "@/components/charts/stock-line-chart";
-import AppBackgroundRefreshIndicator from "@/components/ui/app-background-refresh-indicator";
 import {
   AppChartSkeleton,
   AppDetailScreenSkeleton,
@@ -15,7 +14,6 @@ import {
   MarketIndexDefinition,
   MarketIndexDetailSnapshot,
 } from "@/src/features/market/market-data";
-import { useBackgroundSyncIndicator } from "@/src/lib/use-background-sync-indicator";
 import {
   getCachedStockChartSeries,
   getLatestStockChartSeries,
@@ -274,15 +272,15 @@ export default function MarketIndexScreen() {
   const [isChartLoading, setIsChartLoading] = React.useState(true);
   const [selectedChartPoint, setSelectedChartPoint] =
     React.useState<StockChartPoint | null>(null);
-  const chartSeriesRef = React.useRef<StockChartSeries>(chartSeries);
-  chartSeriesRef.current = chartSeries;
   const detailRequestIdRef = React.useRef(0);
   const chartRequestIdRef = React.useRef(0);
-  const {
-    isBackgroundSyncing,
-    beginBackgroundSync,
-    endBackgroundSync,
-  } = useBackgroundSyncIndicator();
+  const activeDetail = React.useMemo(
+    () =>
+      detail && detail.snapshot.code.trim().toUpperCase() === normalizedCode
+        ? detail
+        : null,
+    [detail, normalizedCode]
+  );
 
   const refreshIndexDetail = React.useCallback(
     async (options?: {
@@ -295,7 +293,6 @@ export default function MarketIndexScreen() {
       const preferCachedFirst = options?.preferCachedFirst ?? true;
       const requestId = detailRequestIdRef.current + 1;
       detailRequestIdRef.current = requestId;
-      let didStartBackgroundSync = false;
 
       if (showLoader) {
         setIsInitialLoading(true);
@@ -309,7 +306,6 @@ export default function MarketIndexScreen() {
           return;
         }
 
-        let hasPaintedCachedData = false;
         if (preferCachedFirst) {
           const cachedDetail = await getCachedMarketIndexDetail(normalizedCode);
           if (requestId !== detailRequestIdRef.current) {
@@ -319,18 +315,10 @@ export default function MarketIndexScreen() {
           const hasUsableCachedDetail = isUsableMarketIndexDetail(cachedDetail);
           if (hasUsableCachedDetail && cachedDetail) {
             setDetail(cachedDetail);
-            hasPaintedCachedData = true;
+            if (showLoader) {
+              setIsInitialLoading(false);
+            }
           }
-
-          if (showLoader && hasPaintedCachedData) {
-            setIsInitialLoading(false);
-          }
-        }
-
-        const hasVisibleData = hasPaintedCachedData || !preferCachedFirst;
-        if (!showLoader && hasVisibleData) {
-          beginBackgroundSync();
-          didStartBackgroundSync = true;
         }
 
         const latestDetail = await getLatestMarketIndexDetail(normalizedCode, {
@@ -345,15 +333,12 @@ export default function MarketIndexScreen() {
           setDetail(latestDetail);
         }
       } finally {
-        if (didStartBackgroundSync) {
-          endBackgroundSync();
-        }
         if (showLoader && requestId === detailRequestIdRef.current) {
           setIsInitialLoading(false);
         }
       }
     },
-    [beginBackgroundSync, endBackgroundSync, normalizedCode]
+    [normalizedCode]
   );
 
   const refreshChartSeries = React.useCallback(
@@ -370,7 +355,6 @@ export default function MarketIndexScreen() {
       const preferCachedFirst = options?.preferCachedFirst ?? true;
       const requestId = chartRequestIdRef.current + 1;
       chartRequestIdRef.current = requestId;
-      let didStartBackgroundSync = false;
 
       if (normalizedCode.length === 0) {
         setChartSeries(getStockChartSeriesFallback(targetRange));
@@ -385,7 +369,7 @@ export default function MarketIndexScreen() {
       if (memSeries && hasMemSeries) {
         setChartSeries(memSeries);
         setIsChartLoading(false);
-      } else if (showLoader && chartSeriesRef.current.points.length < 2) {
+      } else if (showLoader) {
         setIsChartLoading(true);
       }
 
@@ -409,11 +393,6 @@ export default function MarketIndexScreen() {
           }
         }
 
-        if (!showLoader || hasUsableCachedSeries) {
-          beginBackgroundSync();
-          didStartBackgroundSync = true;
-        }
-
         const latestSeries = await getLatestStockChartSeries(
           normalizedCode,
           targetRange,
@@ -430,18 +409,17 @@ export default function MarketIndexScreen() {
           setChartSeries(getStockChartSeriesFallback(targetRange));
         }
       } finally {
-        if (didStartBackgroundSync) {
-          endBackgroundSync();
-        }
         if (showLoader && requestId === chartRequestIdRef.current) {
           setIsChartLoading(false);
         }
       }
     },
-    [beginBackgroundSync, endBackgroundSync, normalizedCode]
+    [normalizedCode]
   );
 
   React.useEffect(() => {
+    setDetail(null);
+    setSelectedChartPoint(null);
     void refreshIndexDetail({
       showLoader: true,
       forceLive: false,
@@ -452,7 +430,7 @@ export default function MarketIndexScreen() {
   React.useEffect(() => {
     setSelectedChartPoint(null);
     void refreshChartSeries(chartRange, {
-      showLoader: chartSeriesRef.current.points.length < 2,
+      showLoader: true,
       forceLive: false,
       preferCachedFirst: true,
     });
@@ -486,9 +464,16 @@ export default function MarketIndexScreen() {
   const handleSwitchIndex = React.useCallback(
     (code: string) => {
       indexSheetRef.current?.dismiss();
+      if (code.trim().toUpperCase() !== normalizedCode) {
+        setDetail(null);
+        setIsInitialLoading(true);
+        setSelectedChartPoint(null);
+        setChartSeries(getStockChartSeriesFallback(chartRange));
+        setIsChartLoading(true);
+      }
       router.setParams({ code });
     },
-    [router],
+    [chartRange, normalizedCode, router],
   );
 
   const indexSheetBackdrop = React.useCallback(
@@ -530,11 +515,11 @@ export default function MarketIndexScreen() {
 
     const firstPrice = chartSeries.points[0].price;
     const lastPrice = chartSeries.points[chartSeries.points.length - 1].price;
-    if (chartRange === "1D" && detail && detail.lastDayClose > 0) {
-      return lastPrice - detail.lastDayClose;
+    if (chartRange === "1D" && activeDetail && activeDetail.lastDayClose > 0) {
+      return lastPrice - activeDetail.lastDayClose;
     }
     return lastPrice - firstPrice;
-  }, [chartRange, chartSeries.points, detail]);
+  }, [activeDetail, chartRange, chartSeries.points]);
 
   const chartLineColor = React.useMemo(() => {
     if (chartToneValue > 0) {
@@ -554,7 +539,7 @@ export default function MarketIndexScreen() {
   const chartFirstPoint = chartSeries.points[0] ?? null;
   const chartLastPoint = chartSeries.points[chartSeries.points.length - 1] ?? null;
   const displayLatestPrice = React.useMemo(() => {
-    if (!detail) {
+    if (!activeDetail) {
       return chartLastPoint?.price ?? 0;
     }
 
@@ -567,37 +552,38 @@ export default function MarketIndexScreen() {
       return chartLastPoint.price;
     }
 
-    return detail.snapshot.latestPrice;
-  }, [chartLastPoint, chartRange, detail]);
+    return activeDetail.snapshot.latestPrice;
+  }, [activeDetail, chartLastPoint, chartRange]);
   const displayReferenceClose = React.useMemo(() => {
-    if (!detail) {
+    if (!activeDetail) {
       return 0;
     }
 
-    if (Number.isFinite(detail.lastDayClose) && detail.lastDayClose > 0) {
-      return detail.lastDayClose;
+    if (Number.isFinite(activeDetail.lastDayClose) && activeDetail.lastDayClose > 0) {
+      return activeDetail.lastDayClose;
     }
 
-    const inferredPreviousClose = detail.snapshot.latestPrice - detail.snapshot.change;
+    const inferredPreviousClose =
+      activeDetail.snapshot.latestPrice - activeDetail.snapshot.change;
     return Number.isFinite(inferredPreviousClose) && inferredPreviousClose > 0
       ? inferredPreviousClose
       : 0;
-  }, [detail]);
+  }, [activeDetail]);
   const displayChange = React.useMemo(
     () => displayLatestPrice - displayReferenceClose,
     [displayLatestPrice, displayReferenceClose]
   );
   const displayChangePct = React.useMemo(() => {
     if (displayReferenceClose <= 0) {
-      return detail?.snapshot.changePct ?? 0;
+      return activeDetail?.snapshot.changePct ?? 0;
     }
     return (displayChange / displayReferenceClose) * 100;
-  }, [detail?.snapshot.changePct, displayChange, displayReferenceClose]);
+  }, [activeDetail?.snapshot.changePct, displayChange, displayReferenceClose]);
   const titleText =
-    (detail?.snapshot.name ?? indexDefinition?.name ?? normalizedCode) ||
+    (activeDetail?.snapshot.name ?? indexDefinition?.name ?? normalizedCode) ||
     "Market Index";
   const detailDisplayCode =
-    detail?.snapshot.displayCode ?? indexDefinition?.displayCode ?? normalizedCode;
+    activeDetail?.snapshot.displayCode ?? indexDefinition?.displayCode ?? normalizedCode;
   const handleChartPointSelected = React.useCallback(
     (point: StockChartPoint | null) => {
       setSelectedChartPoint((previousPoint) => {
@@ -685,7 +671,7 @@ export default function MarketIndexScreen() {
               </TouchableOpacity>
             </View>
 
-          {isInitialLoading && !detail ? (
+          {isInitialLoading && !activeDetail ? (
             <View
               style={{
                 minHeight: Math.max(windowHeight - insets.bottom - 120, 560),
@@ -693,7 +679,7 @@ export default function MarketIndexScreen() {
             >
               <AppDetailScreenSkeleton />
             </View>
-          ) : !detail ? (
+          ) : !activeDetail ? (
             <View className="rounded-2xl bg-brand-white p-4 shadow-md shadow-app-highlight/30 dark:shadow-none dark:border dark:border-app-highlightDark/25 dark:bg-brand-white/10">
               <Text className="text-lg font-bold text-app-text dark:text-app-textDark">
                 Index not found
@@ -707,7 +693,7 @@ export default function MarketIndexScreen() {
               <View className="rounded-2xl bg-brand-white p-4 shadow-md shadow-app-highlight/30 dark:shadow-none dark:border dark:border-app-highlightDark/25 dark:bg-brand-white/10">
                 <View className="flex-row items-center justify-between gap-3">
                   <Text className="text-xs font-bold uppercase tracking-wide text-app-highlight dark:text-app-highlightDark">
-                    {detail.snapshot.displayCode}
+                    {activeDetail.snapshot.displayCode}
                   </Text>
                 </View>
                 <Text className="mt-2 text-4xl font-extrabold text-app-text dark:text-app-textDark">
@@ -726,7 +712,7 @@ export default function MarketIndexScreen() {
                   )} (${formatSignedPercentage(displayChangePct)})`}
                 </Text>
                 <Text className="mt-1 text-xs font-semibold text-app-text dark:text-app-textDark">
-                  {formatUpdatedAt(detail.snapshot.asOf)}
+                  {formatUpdatedAt(activeDetail.snapshot.asOf)}
                 </Text>
               </View>
 
@@ -744,13 +730,6 @@ export default function MarketIndexScreen() {
                       onPress={() => setChartRange(rangeOption)}
                     />
                   ))}
-                </View>
-
-                <View className="mt-2 flex-row items-center justify-end">
-                  <AppBackgroundRefreshIndicator
-                    visible={isBackgroundSyncing}
-                    label="Refreshing"
-                  />
                 </View>
 
                 {selectedChartPoint ? (
@@ -835,7 +814,7 @@ export default function MarketIndexScreen() {
                       Volume
                     </Text>
                     <Text className="mt-1 text-lg font-extrabold text-app-text dark:text-app-textDark">
-                      {formatCompactMetric(detail.volume)}
+                      {formatCompactMetric(activeDetail.volume)}
                     </Text>
                   </View>
                   <View className="w-1/2 py-1 pl-2">
@@ -843,7 +822,7 @@ export default function MarketIndexScreen() {
                       Value Traded
                     </Text>
                     <Text className="mt-1 text-lg font-extrabold text-app-text dark:text-app-textDark">
-                      {formatCompactMetric(detail.valueTraded)}
+                      {formatCompactMetric(activeDetail.valueTraded)}
                     </Text>
                   </View>
                   <View className="w-1/2 py-1 pr-2">
@@ -851,7 +830,7 @@ export default function MarketIndexScreen() {
                       Open
                     </Text>
                     <Text className="mt-1 text-lg font-extrabold text-app-text dark:text-app-textDark">
-                      {formatPoints(detail.openPrice)}
+                      {formatPoints(activeDetail.openPrice)}
                     </Text>
                   </View>
                   <View className="w-1/2 py-1 pl-2">
@@ -859,7 +838,7 @@ export default function MarketIndexScreen() {
                       Last Day
                     </Text>
                     <Text className="mt-1 text-lg font-extrabold text-app-text dark:text-app-textDark">
-                      {formatPoints(detail.lastDayClose)}
+                      {formatPoints(activeDetail.lastDayClose)}
                     </Text>
                   </View>
                 </View>
@@ -875,7 +854,7 @@ export default function MarketIndexScreen() {
                       Day Low
                     </Text>
                     <Text className="mt-1 text-xl font-extrabold text-app-text dark:text-app-textDark">
-                      {formatPoints(detail.dayLow)}
+                      {formatPoints(activeDetail.dayLow)}
                     </Text>
                   </View>
                   <View className="items-end">
@@ -883,13 +862,13 @@ export default function MarketIndexScreen() {
                       Day High
                     </Text>
                     <Text className="mt-1 text-xl font-extrabold text-app-text dark:text-app-textDark">
-                      {formatPoints(detail.dayHigh)}
+                      {formatPoints(activeDetail.dayHigh)}
                     </Text>
                   </View>
                 </View>
                 <RangeBar
-                  lowValue={detail.dayLow}
-                  highValue={detail.dayHigh}
+                  lowValue={activeDetail.dayLow}
+                  highValue={activeDetail.dayHigh}
                   currentValue={displayLatestPrice}
                   markerToneClassName="bg-success-green"
                 />
@@ -908,7 +887,7 @@ export default function MarketIndexScreen() {
                       52-Week Low
                     </Text>
                     <Text className="mt-1 text-xl font-extrabold text-app-text dark:text-app-textDark">
-                      {formatPoints(detail.week52Low)}
+                      {formatPoints(activeDetail.week52Low)}
                     </Text>
                   </View>
                   <View className="items-end">
@@ -916,13 +895,13 @@ export default function MarketIndexScreen() {
                       52-Week High
                     </Text>
                     <Text className="mt-1 text-xl font-extrabold text-app-text dark:text-app-textDark">
-                      {formatPoints(detail.week52High)}
+                      {formatPoints(activeDetail.week52High)}
                     </Text>
                   </View>
                 </View>
                 <RangeBar
-                  lowValue={detail.week52Low}
-                  highValue={detail.week52High}
+                  lowValue={activeDetail.week52Low}
+                  highValue={activeDetail.week52High}
                   currentValue={displayLatestPrice}
                   markerToneClassName="bg-app-highlight dark:bg-app-highlightDark"
                 />

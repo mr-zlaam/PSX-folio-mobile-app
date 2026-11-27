@@ -13,8 +13,12 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { useColorScheme } from "nativewind";
 import AppBackIconButton from "@/components/ui/app-back-icon-button";
 import AppBackgroundRefreshIndicator from "@/components/ui/app-background-refresh-indicator";
-import { AppListScreenSkeleton } from "@/components/ui/app-skeleton";
+import {
+  AppListScreenSkeleton,
+  AppSkeletonBlock,
+} from "@/components/ui/app-skeleton";
 import ShariahChip from "@/components/ui/shariah-chip";
+import { hasUsablePortfolioHoldingQuote } from "@/src/features/trade/quote-availability";
 import { useShariahSymbols } from "@/src/features/market/shariah-symbols";
 import {
   getPortfolioHoldingsWithCachedQuotes,
@@ -132,20 +136,26 @@ function SectorCompanyCard({
   displayMode,
   portfolioTotalInvested,
   isShariahCompliant,
+  isFetchingQuotes,
   onPress,
 }: {
   holding: PortfolioHolding;
   displayMode: PortfolioDisplayMode;
   portfolioTotalInvested: number;
   isShariahCompliant: boolean;
+  isFetchingQuotes: boolean;
   onPress: () => void;
 }) {
-  const changeValueText =
-    displayMode === "price"
+  const hasUsableQuote = hasUsablePortfolioHoldingQuote(holding);
+  const isQuotePending = !hasUsableQuote && isFetchingQuotes;
+  const changeValueText = !hasUsableQuote
+    ? "--"
+    : displayMode === "price"
       ? formatSignedPriceDelta(holding.priceDiff)
       : formatSignedPercentage(holding.priceDiffPct);
-  const changeToneClassName =
-    displayMode === "price"
+  const changeToneClassName = !hasUsableQuote
+    ? "text-app-text dark:text-app-textDark opacity-60"
+    : displayMode === "price"
       ? getValueToneClassName(holding.priceDiff)
       : getValueToneClassName(holding.priceDiffPct);
   const investedSharePct =
@@ -166,14 +176,17 @@ function SectorCompanyCard({
       ? 0
       : (holding.marketValue / portfolioTotalInvested) * 100;
   const isCurrentCompact = isPriceMode && isCompactPkrValue(holding.marketValue);
-  const currentValueText =
-    isPriceMode
+  const currentValueText = !hasUsableQuote
+    ? "--"
+    : isPriceMode
       ? isCurrentCompact
         ? formatCompactPKRAmount(holding.marketValue, { compactFrom: 100_000 })
         : formatPKRAmount(holding.marketValue)
       : formatUnsignedPercentage(currentSharePct);
   const currentLabel = isPriceMode ? "Current" : "Current Value";
-  const currentValueToneClassName = getValueToneClassName(holding.pnl);
+  const currentValueToneClassName = !hasUsableQuote
+    ? "text-app-text dark:text-app-textDark opacity-60"
+    : getValueToneClassName(holding.pnl);
   const [activeMetricTooltipKey, setActiveMetricTooltipKey] = React.useState<
     "invested" | "current" | null
   >(null);
@@ -228,16 +241,30 @@ function SectorCompanyCard({
         </View>
 
         <View className="items-end">
-          <Text className="text-2xl font-extrabold text-app-text dark:text-app-textDark">
-            {holding.currentPrice.toFixed(2)}
-          </Text>
-          <Text
-            className={["mt-1 text-base font-extrabold", changeToneClassName]
-              .filter(Boolean)
-              .join(" ")}
-          >
-            {changeValueText}
-          </Text>
+          {isQuotePending ? (
+            <>
+              <AppSkeletonBlock width={72} height={24} borderRadius={8} />
+              <AppSkeletonBlock
+                className="mt-1.5"
+                width={56}
+                height={16}
+                borderRadius={6}
+              />
+            </>
+          ) : (
+            <>
+              <Text className="text-2xl font-extrabold text-app-text dark:text-app-textDark">
+                {hasUsableQuote ? holding.currentPrice.toFixed(2) : "--"}
+              </Text>
+              <Text
+                className={["mt-1 text-base font-extrabold", changeToneClassName]
+                  .filter(Boolean)
+                  .join(" ")}
+              >
+                {changeValueText}
+              </Text>
+            </>
+          )}
         </View>
       </View>
 
@@ -246,36 +273,52 @@ function SectorCompanyCard({
           <Text className="text-[11px] font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark">
             High
           </Text>
-          <Text className="text-sm font-bold text-app-text dark:text-app-textDark">
-            {holding.highPrice.toFixed(2)}
-          </Text>
+          {isQuotePending ? (
+            <AppSkeletonBlock className="mt-1" width={48} height={14} borderRadius={6} />
+          ) : (
+            <Text className="text-sm font-bold text-app-text dark:text-app-textDark">
+              {hasUsableQuote ? holding.highPrice.toFixed(2) : "--"}
+            </Text>
+          )}
         </View>
 
         <View>
           <Text className="text-[11px] font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark">
             Low
           </Text>
-          <Text className="text-sm font-bold text-app-text dark:text-app-textDark">
-            {holding.lowPrice.toFixed(2)}
-          </Text>
+          {isQuotePending ? (
+            <AppSkeletonBlock className="mt-1" width={48} height={14} borderRadius={6} />
+          ) : (
+            <Text className="text-sm font-bold text-app-text dark:text-app-textDark">
+              {hasUsableQuote ? holding.lowPrice.toFixed(2) : "--"}
+            </Text>
+          )}
         </View>
 
         <View>
           <Text className="text-[11px] font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark">
             Volume
           </Text>
-          <Text className="text-sm font-bold text-app-text dark:text-app-textDark">
-            {formatCompactNumber(holding.lastVolume)}
-          </Text>
+          {isQuotePending ? (
+            <AppSkeletonBlock className="mt-1" width={48} height={14} borderRadius={6} />
+          ) : (
+            <Text className="text-sm font-bold text-app-text dark:text-app-textDark">
+              {hasUsableQuote ? formatCompactNumber(holding.lastVolume) : "--"}
+            </Text>
+          )}
         </View>
 
         <View>
           <Text className="text-[11px] font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark">
             LDC
           </Text>
-          <Text className="text-sm font-bold text-app-text dark:text-app-textDark">
-            {holding.previousClose.toFixed(2)}
-          </Text>
+          {isQuotePending ? (
+            <AppSkeletonBlock className="mt-1" width={48} height={14} borderRadius={6} />
+          ) : (
+            <Text className="text-sm font-bold text-app-text dark:text-app-textDark">
+              {hasUsableQuote ? holding.previousClose.toFixed(2) : "--"}
+            </Text>
+          )}
         </View>
       </View>
 
@@ -323,17 +366,21 @@ function SectorCompanyCard({
               </View>
             ) : null}
             <TouchableOpacity
-              activeOpacity={isPriceMode && isCurrentCompact ? 0.82 : 1}
-              disabled={!(isPriceMode && isCurrentCompact)}
+              activeOpacity={isPriceMode && isCurrentCompact && hasUsableQuote ? 0.82 : 1}
+              disabled={!(isPriceMode && isCurrentCompact && hasUsableQuote)}
               onPress={() => showMetricTooltip("current")}
             >
-              <Text
-                className={["text-sm font-extrabold", currentValueToneClassName]
-                  .filter(Boolean)
-                  .join(" ")}
-              >
-                {currentValueText}
-              </Text>
+              {isQuotePending ? (
+                <AppSkeletonBlock width={68} height={14} borderRadius={6} />
+              ) : (
+                <Text
+                  className={["text-sm font-extrabold", currentValueToneClassName]
+                    .filter(Boolean)
+                    .join(" ")}
+                >
+                  {currentValueText}
+                </Text>
+              )}
             </TouchableOpacity>
           </View>
         </View>
@@ -377,6 +424,7 @@ export default function PortfolioSectorScreen() {
   const [portfolioTotalInvested, setPortfolioTotalInvested] = React.useState(0);
   const [isRefreshing, setIsRefreshing] = React.useState(false);
   const [isInitialLoading, setIsInitialLoading] = React.useState(true);
+  const [isFetchingQuotes, setIsFetchingQuotes] = React.useState(false);
   const {
     isBackgroundSyncing,
     beginBackgroundSync,
@@ -458,26 +506,27 @@ export default function PortfolioSectorScreen() {
         }
 
         const cachedHoldings = await getPortfolioHoldingsWithCachedQuotes();
-        applySectorHoldings(cachedHoldings);
-        const hasUsableCachedHoldings =
+        const hasAnyUsableCachedHoldings =
           cachedHoldings.length === 0 ||
-          cachedHoldings.some((holding) => {
-            return (
-              holding.asOf !== null ||
-              holding.currentPrice > 0 ||
-              holding.previousClose > 0
-            );
-          });
-        if (showLoader && hasUsableCachedHoldings) {
+          cachedHoldings.some(hasUsablePortfolioHoldingQuote);
+        const hasAllUsableCachedHoldings = cachedHoldings.every(
+          hasUsablePortfolioHoldingQuote
+        );
+
+        if (!showLoader || hasAnyUsableCachedHoldings) {
+          applySectorHoldings(cachedHoldings);
+        }
+        if (showLoader && hasAnyUsableCachedHoldings) {
           setIsInitialLoading(false);
         }
 
-        let shouldFetchLive = forceLive || !hasUsableCachedHoldings;
+        let shouldFetchLive = forceLive || !hasAllUsableCachedHoldings;
         if (!forceLive) {
           try {
             const cachedMarketStatus = await getCachedDpsMarketStatus();
             shouldFetchLive =
-              cachedMarketStatus.uiStatus === "OPEN" || !hasUsableCachedHoldings;
+              cachedMarketStatus.uiStatus === "OPEN" ||
+              !hasAllUsableCachedHoldings;
           } catch {
             shouldFetchLive = true;
           }
@@ -487,14 +536,16 @@ export default function PortfolioSectorScreen() {
           return;
         }
 
-        if (!showLoader && hasUsableCachedHoldings) {
+        if (!showLoader && hasAnyUsableCachedHoldings) {
           beginBackgroundSync();
           didStartBackgroundSync = true;
         }
 
+        setIsFetchingQuotes(true);
         const latestHoldings = await getPortfolioHoldingsWithLatestQuotes();
         applySectorHoldings(latestHoldings);
       } finally {
+        setIsFetchingQuotes(false);
         if (didStartBackgroundSync) {
           endBackgroundSync();
         }
@@ -625,6 +676,7 @@ export default function PortfolioSectorScreen() {
                   displayMode={displayMode}
                   portfolioTotalInvested={portfolioTotalInvested}
                   isShariahCompliant={isShariahCompliantSymbol(holding.symbol)}
+                  isFetchingQuotes={isFetchingQuotes}
                   onPress={() => handleOpenCompany(holding.symbol)}
                 />
               ))}

@@ -1,5 +1,10 @@
 import * as FileSystem from "expo-file-system/legacy";
 import {
+  type BackupFileSource,
+  readBackupFilePayload,
+} from "@/src/features/backup/portfolio-workbook-backup";
+import { decodeUtf8Bytes } from "@/src/features/backup/xlsx-reader";
+import {
   BonusShareRecord,
   getSavedBonusShareRecords,
   replaceSavedBonusShareRecords,
@@ -770,8 +775,14 @@ export async function importPortfolioCsvBackupFromContent(
 }
 
 export async function importPortfolioCsvBackupFromFile(
-  fileUri: string
+  fileSource: string | BackupFileSource
 ): Promise<CsvImportSummary> {
-  const rawCsvContent = await FileSystem.readAsStringAsync(fileUri);
+  const payload = await readBackupFilePayload(fileSource);
+  const rawCsvContent =
+    payload.text.length > 0
+      ? payload.text
+      : payload.bytes
+        ? decodeUtf8Bytes(payload.bytes)
+        : "";
   return importPortfolioCsvBackupFromContent(rawCsvContent);
 }

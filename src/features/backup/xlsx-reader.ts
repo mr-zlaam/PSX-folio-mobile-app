@@ -382,7 +382,7 @@ function extractZipMembers(bytes: Uint8Array): Map<string, string> {
           localHeaderOffset + 30 + localNameLen + localExtraLen;
         if (dataOffset + compressedSize <= bytes.length) {
           members.push({
-            fileName: fileName.replace(/^\/+/, ""),
+            fileName: fileName.replace(/\\/g, "/").replace(/^\/+/, ""),
             compressionMethod,
             compressedBytes: bytes.subarray(
               dataOffset,
@@ -420,7 +420,7 @@ function extractZipMembers(bytes: Uint8Array): Map<string, string> {
       }
 
       members.push({
-        fileName: fileName.replace(/^\/+/, ""),
+        fileName: fileName.replace(/\\/g, "/").replace(/^\/+/, ""),
         compressionMethod,
         compressedBytes: bytes.subarray(
           dataOffset,
@@ -434,10 +434,8 @@ function extractZipMembers(bytes: Uint8Array): Map<string, string> {
 
   const xmlFiles = new Map<string, string>();
   for (const member of members) {
-    if (
-      !member.fileName.endsWith(".xml") &&
-      !member.fileName.endsWith(".rels")
-    ) {
+    const lowerName = member.fileName.toLowerCase();
+    if (!lowerName.endsWith(".xml") && !lowerName.endsWith(".rels")) {
       continue;
     }
     try {
@@ -599,22 +597,47 @@ function parseWorksheetXml(
   return rows;
 }
 
+function getXmlFileIgnoreCase(
+  xmlFiles: Map<string, string>,
+  targetPath: string
+): string | undefined {
+  const direct = xmlFiles.get(targetPath);
+  if (direct !== undefined) {
+    return direct;
+  }
+  const targetLower = targetPath.toLowerCase();
+  for (const [name, content] of xmlFiles.entries()) {
+    if (name.toLowerCase() === targetLower) {
+      return content;
+    }
+  }
+  return undefined;
+}
+
+function normalizeWorkbookRelTarget(target: string): string {
+  const cleaned = target.replace(/\\/g, "/").trim();
+  if (cleaned.startsWith("/")) {
+    return cleaned.replace(/^\/+/, "");
+  }
+  const withoutDot = cleaned.replace(/^(?:\.\.\/|\.\/)+/, "");
+  if (withoutDot.toLowerCase().startsWith("xl/")) {
+    return withoutDot;
+  }
+  return `xl/${withoutDot}`;
+}
+
 export function parseXlsxArchiveTables(bytes: Uint8Array): XlsxSheetTable[] {
   const xmlFiles = extractZipMembers(bytes);
   if (xmlFiles.size === 0) {
     return [];
   }
 
-  const sharedStringsXml =
-    xmlFiles.get("xl/sharedStrings.xml") ??
-    Array.from(xmlFiles.entries()).find(
-      ([name]) => name.toLowerCase() === "xl/sharedstrings.xml"
-    )?.[1];
+  const sharedStringsXml = getXmlFileIgnoreCase(xmlFiles, "xl/sharedStrings.xml");
   const sharedStrings = parseSharedStringsXml(sharedStringsXml);
 
   const sheetNameByPath = new Map<string, string>();
-  const workbookXml = xmlFiles.get("xl/workbook.xml");
-  const relsXml = xmlFiles.get("xl/_rels/workbook.xml.rels");
+  const workbookXml = getXmlFileIgnoreCase(xmlFiles, "xl/workbook.xml");
+  const relsXml = getXmlFileIgnoreCase(xmlFiles, "xl/_rels/workbook.xml.rels");
 
   if (workbookXml && relsXml) {
     const targetByRelId = new Map<string, string>();
@@ -625,10 +648,7 @@ export function parseXlsxArchiveTables(bytes: Uint8Array): XlsxSheetTable[] {
       const id = attrs.match(/\bId=["']([^"']+)["']/i)?.[1];
       const target = attrs.match(/\bTarget=["']([^"']+)["']/i)?.[1];
       if (id && target) {
-        const normalizedTarget = target.startsWith("/")
-          ? target.replace(/^\/+/, "")
-          : `xl/${target.replace(/^\.\//, "")}`;
-        targetByRelId.set(id, normalizedTarget);
+        targetByRelId.set(id, normalizeWorkbookRelTarget(target));
       }
       relMatch = relRegex.exec(relsXml);
     }
@@ -642,7 +662,7 @@ export function parseXlsxArchiveTables(bytes: Uint8Array): XlsxSheetTable[] {
       if (name && relId) {
         const path = targetByRelId.get(relId);
         if (path) {
-          sheetNameByPath.set(path, decodeXmlText(name));
+          sheetNameByPath.set(path.toLowerCase(), decodeXmlText(name));
         }
       }
       sheetMatch = sheetRegex.exec(workbookXml);
@@ -660,7 +680,7 @@ export function parseXlsxArchiveTables(bytes: Uint8Array): XlsxSheetTable[] {
     const rows = parseWorksheetXml(sheetXml, sharedStrings);
     if (rows.length > 0) {
       tables.push({
-        name: sheetNameByPath.get(path) ?? path,
+        name: sheetNameByPath.get(path.toLowerCase()) ?? path,
         rows,
       });
     }

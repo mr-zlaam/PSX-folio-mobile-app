@@ -10,6 +10,7 @@ import AppFeedbackModal, {
 import ShariahChip from "@/components/ui/shariah-chip";
 import { getCachedDpsMarketStatus } from "@/src/features/market/dps-market-status";
 import { useShariahSymbols } from "@/src/features/market/shariah-symbols";
+import { hasUsableSymbolQuote } from "@/src/features/trade/quote-availability";
 import {
   getCachedSymbolQuote,
   getCachedSymbols,
@@ -176,15 +177,32 @@ function buildSymbolsByCode(symbols: PsxSymbol[]): Map<string, PsxSymbol> {
   return new Map(symbols.map((symbol) => [symbol.symbol.trim().toUpperCase(), symbol]));
 }
 
-function Metric({ label, value }: { label: string; value: string }) {
+function Metric({
+  label,
+  value,
+  isLoading = false,
+}: {
+  label: string;
+  value: string;
+  isLoading?: boolean;
+}) {
   return (
     <View className="w-full">
       <Text className="text-[10px] font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark">
         {label}
       </Text>
-      <Text className="mt-0.5 text-sm font-bold text-app-text dark:text-app-textDark">
-        {value}
-      </Text>
+      {isLoading ? (
+        <AppSkeletonBlock
+          className="mt-1"
+          width={64}
+          height={14}
+          borderRadius={6}
+        />
+      ) : (
+        <Text className="mt-0.5 text-sm font-bold text-app-text dark:text-app-textDark">
+          {value}
+        </Text>
+      )}
     </View>
   );
 }
@@ -504,21 +522,24 @@ export default function WatchlistTabScreen() {
         })
       );
 
-      setRows(
-        quotePairs.map(([item, quote]) => {
-          const symbolMeta = symbolsByCode.get(item.symbol);
-          return {
-            symbol: item.symbol,
-            name: symbolMeta?.name ?? item.symbol,
-            sectorName: symbolMeta?.sectorName ?? "UNKNOWN",
-            quote,
-          };
-        })
+      const hasAnyUsable = quotePairs.some(([, quote]) =>
+        hasUsableSymbolQuote(quote)
       );
+      if (hasAnyUsable) {
+        setRows(
+          quotePairs.map(([item, quote]) => {
+            const symbolMeta = symbolsByCode.get(item.symbol);
+            return {
+              symbol: item.symbol,
+              name: symbolMeta?.name ?? item.symbol,
+              sectorName: symbolMeta?.sectorName ?? "UNKNOWN",
+              quote,
+            };
+          })
+        );
+      }
 
-      return quotePairs.every(([, quote]) => {
-        return quote.asOf !== null || quote.lastPrice > 0 || quote.previousClose > 0;
-      });
+      return quotePairs.every(([, quote]) => hasUsableSymbolQuote(quote));
     },
     []
   );
@@ -773,6 +794,7 @@ export default function WatchlistTabScreen() {
           : `${addedSymbols.length} stocks (${addedSymbols.join(", ")}) have been added successfully.`,
         "success"
       );
+      setIsLoadingRows(true);
       void hydrateWatchlist(false, true);
     } catch {
       showNotice("Add Failed", "Could not add selected stocks to watchlist.", "error");
@@ -967,101 +989,150 @@ export default function WatchlistTabScreen() {
   );
 
   const renderWatchlistRow = React.useCallback(
-    (item: WatchlistRow, index: number) => (
-      <WatchlistSortableRow
-        key={item.symbol}
-        symbol={item.symbol}
-        index={index}
-        canReorder={canReorderRows}
-        isDarkMode={isDarkMode}
-        scrollRef={scrollRef}
-        activeIndex={activeIndex}
-        targetIndex={targetIndex}
-        dragTranslationY={dragTranslationY}
-        dragStartScrollY={dragStartScrollY}
-        scrollOffsetY={scrollOffsetY}
-        scrollViewTopY={scrollViewTopY}
-        viewportHeight={viewportHeight}
-        autoScrollVelocity={autoScrollVelocity}
-        rowHeights={rowHeights}
-        onMeasureHeight={handleMeasureRowHeight}
-        onDragStartHaptic={triggerDragStartHaptic}
-        onTargetChangeHaptic={triggerTargetChangeHaptic}
-        onDragActiveChange={handleDragActiveChange}
-        onCommitReorder={handleCommitReorder}
-        onPress={handleRowPress}
-        onLongPress={handleRowLongPress}
-      >
-        <View className="flex-row items-start justify-between gap-2">
-          <View className="flex-1 pr-2">
-            <View className="flex-row items-center gap-2">
-              <Text className="text-xl font-extrabold text-app-text dark:text-app-textDark">
-                {item.symbol}
+    (item: WatchlistRow, index: number) => {
+      const hasQuote = hasUsableSymbolQuote(item.quote);
+      const isQuotePending =
+        !hasQuote && (isHydrating || isLoadingRows || isRefreshing);
+
+      return (
+        <WatchlistSortableRow
+          key={item.symbol}
+          symbol={item.symbol}
+          index={index}
+          canReorder={canReorderRows}
+          isDarkMode={isDarkMode}
+          scrollRef={scrollRef}
+          activeIndex={activeIndex}
+          targetIndex={targetIndex}
+          dragTranslationY={dragTranslationY}
+          dragStartScrollY={dragStartScrollY}
+          scrollOffsetY={scrollOffsetY}
+          scrollViewTopY={scrollViewTopY}
+          viewportHeight={viewportHeight}
+          autoScrollVelocity={autoScrollVelocity}
+          rowHeights={rowHeights}
+          onMeasureHeight={handleMeasureRowHeight}
+          onDragStartHaptic={triggerDragStartHaptic}
+          onTargetChangeHaptic={triggerTargetChangeHaptic}
+          onDragActiveChange={handleDragActiveChange}
+          onCommitReorder={handleCommitReorder}
+          onPress={handleRowPress}
+          onLongPress={handleRowLongPress}
+        >
+          <View className="flex-row items-start justify-between gap-2">
+            <View className="flex-1 pr-2">
+              <View className="flex-row items-center gap-2">
+                <Text className="text-xl font-extrabold text-app-text dark:text-app-textDark">
+                  {item.symbol}
+                </Text>
+                {isShariahCompliantSymbol(item.symbol) ? (
+                  <ShariahChip compact />
+                ) : null}
+              </View>
+              <Text
+                className="mt-1 text-xs font-semibold text-app-text dark:text-app-textDark"
+                numberOfLines={2}
+              >
+                {item.name}
               </Text>
-              {isShariahCompliantSymbol(item.symbol) ? (
-                <ShariahChip compact />
-              ) : null}
+              <Text
+                className="mt-1 text-[10px] font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark"
+                numberOfLines={1}
+              >
+                {item.sectorName}
+              </Text>
             </View>
-            <Text
-              className="mt-1 text-xs font-semibold text-app-text dark:text-app-textDark"
-              numberOfLines={2}
-            >
-              {item.name}
-            </Text>
-            <Text
-              className="mt-1 text-[10px] font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark"
-              numberOfLines={1}
-            >
-              {item.sectorName}
-            </Text>
+
+            <View className="items-end">
+              {canReorderRows ? <View className="h-8 w-10" /> : null}
+
+              {isQuotePending ? (
+                <>
+                  <AppSkeletonBlock
+                    className="mt-2"
+                    width={76}
+                    height={24}
+                    borderRadius={8}
+                  />
+                  <AppSkeletonBlock
+                    className="mt-1.5"
+                    width={92}
+                    height={14}
+                    borderRadius={6}
+                  />
+                </>
+              ) : (
+                <>
+                  <Text className="mt-2 text-2xl font-extrabold text-app-text dark:text-app-textDark">
+                    {hasQuote ? formatPrice(item.quote.lastPrice) : "--"}
+                  </Text>
+                  <Text
+                    className={[
+                      "mt-1 text-sm font-extrabold",
+                      hasQuote
+                        ? getChangeTextClassName(item.quote.change)
+                        : "text-app-text dark:text-app-textDark opacity-60",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                  >
+                    {hasQuote
+                      ? `${formatSignedPriceChange(item.quote.change)} (${formatSignedPercentage(
+                          item.quote.changePct
+                        )})`
+                      : "--"}
+                  </Text>
+                </>
+              )}
+            </View>
           </View>
 
-          <View className="items-end">
-            {canReorderRows ? <View className="h-8 w-10" /> : null}
+          <View className="mt-3 flex-row flex-wrap gap-y-2">
+            <View className="w-1/2 pr-2">
+              <Metric
+                label="High"
+                value={hasQuote ? formatPrice(item.quote.highPrice) : "--"}
+                isLoading={isQuotePending}
+              />
+            </View>
+            <View className="w-1/2 pl-2">
+              <Metric
+                label="Low"
+                value={hasQuote ? formatPrice(item.quote.lowPrice) : "--"}
+                isLoading={isQuotePending}
+              />
+            </View>
+            <View className="w-1/2 pr-2">
+              <Metric
+                label="Volume"
+                value={hasQuote ? formatCompactVolume(item.quote.lastVolume) : "--"}
+                isLoading={isQuotePending}
+              />
+            </View>
+            <View className="w-1/2 pl-2">
+              <Metric
+                label="LDCP"
+                value={hasQuote ? formatPrice(item.quote.previousClose) : "--"}
+                isLoading={isQuotePending}
+              />
+            </View>
+          </View>
 
-            <Text className="mt-2 text-2xl font-extrabold text-app-text dark:text-app-textDark">
-              {formatPrice(item.quote.lastPrice)}
-            </Text>
-            <Text
-              className={[
-                "mt-1 text-sm font-extrabold",
-                getChangeTextClassName(item.quote.change),
-              ]
-                .filter(Boolean)
-                .join(" ")}
-            >
-              {formatSignedPriceChange(item.quote.change)} (
-              {formatSignedPercentage(item.quote.changePct)})
-            </Text>
-          </View>
-        </View>
-
-        <View className="mt-3 flex-row flex-wrap gap-y-2">
-          <View className="w-1/2 pr-2">
-            <Metric label="High" value={formatPrice(item.quote.highPrice)} />
-          </View>
-          <View className="w-1/2 pl-2">
-            <Metric label="Low" value={formatPrice(item.quote.lowPrice)} />
-          </View>
-          <View className="w-1/2 pr-2">
-            <Metric
-              label="Volume"
-              value={formatCompactVolume(item.quote.lastVolume)}
+          {isQuotePending ? (
+            <AppSkeletonBlock
+              className="mt-2.5"
+              width={120}
+              height={11}
+              borderRadius={6}
             />
-          </View>
-          <View className="w-1/2 pl-2">
-            <Metric
-              label="LDCP"
-              value={formatPrice(item.quote.previousClose)}
-            />
-          </View>
-        </View>
-
-        <Text className="mt-2 text-[11px] font-semibold text-app-text dark:text-app-textDark">
-          Updated: {formatQuoteAsOf(item.quote)}
-        </Text>
-      </WatchlistSortableRow>
-    ),
+          ) : (
+            <Text className="mt-2 text-[11px] font-semibold text-app-text dark:text-app-textDark">
+              Updated: {formatQuoteAsOf(item.quote)}
+            </Text>
+          )}
+        </WatchlistSortableRow>
+      );
+    },
     [
       activeIndex,
       autoScrollVelocity,
@@ -1074,6 +1145,9 @@ export default function WatchlistTabScreen() {
       handleRowLongPress,
       handleRowPress,
       isDarkMode,
+      isHydrating,
+      isLoadingRows,
+      isRefreshing,
       isShariahCompliantSymbol,
       rowHeights,
       scrollOffsetY,
@@ -1142,9 +1216,14 @@ export default function WatchlistTabScreen() {
               </Text>
             </View>
           </View>
-          <WatchlistCardSkeleton />
-          <WatchlistCardSkeleton />
-          <WatchlistCardSkeleton />
+          {Array.from({
+            length: Math.min(
+              Math.max(watchlistItems.length, 1),
+              watchlistSkeletonCardCount
+            ),
+          }).map((_, index) => (
+            <WatchlistCardSkeleton key={`watchlist-rows-skeleton-${index}`} />
+          ))}
         </View>
       ) : (
         <Animated.ScrollView

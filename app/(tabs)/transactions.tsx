@@ -3,6 +3,7 @@ import AppButton from "@/components/ui/app-button";
 import AppFeedbackModal, {
   AppFeedbackModalTone,
 } from "@/components/ui/app-feedback-modal";
+import { AppSkeletonBlock } from "@/components/ui/app-skeleton";
 import ShariahChip from "@/components/ui/shariah-chip";
 import { getSavedBonusShareRecords } from "@/src/features/bonus-share/bonus-share-records";
 import {
@@ -11,6 +12,7 @@ import {
 } from "@/src/features/home/home-formatters";
 import { useShariahSymbols } from "@/src/features/market/shariah-symbols";
 import { getPositionSnapshotForSymbol } from "@/src/features/portfolio/position-ledger";
+import { hasUsableSymbolQuote } from "@/src/features/trade/quote-availability";
 import {
   getCachedSymbolQuote,
   getCachedSymbols,
@@ -246,6 +248,8 @@ export default function TransactionsTabScreen() {
   const [symbolQuote, setSymbolQuote] = React.useState<SymbolQuote>(
     getSymbolQuoteFallback(""),
   );
+  const [isSymbolQuoteLoading, setIsSymbolQuoteLoading] = React.useState(false);
+  const quoteRequestIdRef = React.useRef(0);
 
   const [priceInput, setPriceInput] = React.useState("");
   const [unitsInput, setUnitsInput] = React.useState("");
@@ -356,19 +360,38 @@ export default function TransactionsTabScreen() {
   }, []);
 
   const refreshQuoteForSymbol = React.useCallback(async (symbol: string) => {
+    const requestId = quoteRequestIdRef.current + 1;
+    quoteRequestIdRef.current = requestId;
     const normalizedSymbol = symbol.trim().toUpperCase();
     if (normalizedSymbol.length === 0) {
       setSymbolQuote(getSymbolQuoteFallback(""));
+      setIsSymbolQuoteLoading(false);
       return;
     }
 
     const cachedQuote = await getCachedSymbolQuote(normalizedSymbol);
-    if (cachedQuote) {
-      setSymbolQuote(cachedQuote);
+    if (requestId !== quoteRequestIdRef.current) {
+      return;
     }
 
-    const latestQuote = await getLatestSymbolQuote(normalizedSymbol);
-    setSymbolQuote(latestQuote);
+    if (cachedQuote && hasUsableSymbolQuote(cachedQuote)) {
+      setSymbolQuote(cachedQuote);
+      setIsSymbolQuoteLoading(false);
+    } else {
+      setSymbolQuote(getSymbolQuoteFallback(normalizedSymbol));
+      setIsSymbolQuoteLoading(true);
+    }
+
+    try {
+      const latestQuote = await getLatestSymbolQuote(normalizedSymbol);
+      if (requestId === quoteRequestIdRef.current) {
+        setSymbolQuote(latestQuote);
+      }
+    } finally {
+      if (requestId === quoteRequestIdRef.current) {
+        setIsSymbolQuoteLoading(false);
+      }
+    }
   }, []);
 
   const loadTaxpayerProfile = React.useCallback(async () => {
@@ -1295,19 +1318,42 @@ export default function TransactionsTabScreen() {
                 <Text className="text-xs font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark">
                   Last Price / Change
                 </Text>
-                <Text className="mt-1 text-base font-bold text-app-text dark:text-app-textDark">
-                  {formatPKRAmount(symbolQuote.lastPrice)}
-                </Text>
-                <Text
-                  className={[
-                    "mt-1 text-sm font-semibold",
-                    getChangeTextClassName(symbolQuote.change),
-                  ]
-                    .filter(Boolean)
-                    .join(" ")}
-                >
-                  {`${formatPKRAmount(symbolQuote.change)} (${formatSignedPercentage(symbolQuote.changePct)})`}
-                </Text>
+                {isSymbolQuoteLoading && !hasUsableSymbolQuote(symbolQuote) ? (
+                  <>
+                    <AppSkeletonBlock
+                      className="mt-1.5"
+                      width={112}
+                      height={18}
+                      borderRadius={6}
+                    />
+                    <AppSkeletonBlock
+                      className="mt-2"
+                      width={144}
+                      height={14}
+                      borderRadius={6}
+                    />
+                  </>
+                ) : hasUsableSymbolQuote(symbolQuote) ? (
+                  <>
+                    <Text className="mt-1 text-base font-bold text-app-text dark:text-app-textDark">
+                      {formatPKRAmount(symbolQuote.lastPrice)}
+                    </Text>
+                    <Text
+                      className={[
+                        "mt-1 text-sm font-semibold",
+                        getChangeTextClassName(symbolQuote.change),
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
+                    >
+                      {`${formatPKRAmount(symbolQuote.change)} (${formatSignedPercentage(symbolQuote.changePct)})`}
+                    </Text>
+                  </>
+                ) : (
+                  <Text className="mt-1 text-base font-bold text-app-text dark:text-app-textDark opacity-60">
+                    --
+                  </Text>
+                )}
               </View>
             </View>
 

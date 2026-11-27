@@ -21,8 +21,6 @@ import {
   formatPKRAmount,
   formatSignedPercentage,
 } from "@/src/features/home/home-formatters";
-import AppBackgroundRefreshIndicator from "@/components/ui/app-background-refresh-indicator";
-import { useBackgroundSyncIndicator } from "@/src/lib/use-background-sync-indicator";
 import { subscribeToTradeMutations } from "@/src/features/trade/trade-events";
 import {
   getCachedStockChartSeries,
@@ -509,6 +507,7 @@ export default function AnalyticsScreen() {
   const [comparisonSeries, setComparisonSeries] = React.useState<StockChartSeries>(() =>
     getStockChartSeriesFallback(mapAnalyticsRangeToStockRange("1M"))
   );
+  const [isComparisonChartLoading, setIsComparisonChartLoading] = React.useState(true);
   const [allocationView, setAllocationView] =
     React.useState<AllocationViewMode>("companies");
   const [selectedComparisonPointTimestamp, setSelectedComparisonPointTimestamp] =
@@ -516,11 +515,6 @@ export default function AnalyticsScreen() {
   const comparisonSheetRef = React.useRef<BottomSheetModal>(null);
   const comparisonSheetSnapPoints = React.useMemo(() => ["56%", "84%"], []);
   const refreshRequestIdRef = React.useRef(0);
-  const {
-    isBackgroundSyncing,
-    beginBackgroundSync,
-    endBackgroundSync,
-  } = useBackgroundSyncIndicator();
 
   const comparisonIndexOptions = React.useMemo(() => {
     const allDefinitions = getMarketIndexDefinitions();
@@ -594,17 +588,19 @@ export default function AnalyticsScreen() {
   }) => {
     const requestId = refreshRequestIdRef.current + 1;
     refreshRequestIdRef.current = requestId;
-    const showBackgroundSync = options?.showBackgroundSync ?? true;
     const forceLive = options?.forceLive ?? false;
     const stockRange = mapAnalyticsRangeToStockRange(trendRange);
-    let didStartBackgroundSync = false;
 
     const memComparison = getMemoryCachedStockChartSeries(
       comparisonIndexCode,
       stockRange
     );
-    if (memComparison) {
+    const hasMemComparison = Boolean(memComparison && memComparison.points.length >= 2);
+    if (memComparison && hasMemComparison) {
       setComparisonSeries(memComparison);
+      setIsComparisonChartLoading(false);
+    } else if (!forceLive) {
+      setIsComparisonChartLoading(true);
     }
 
     try {
@@ -627,16 +623,14 @@ export default function AnalyticsScreen() {
           ? cachedComparison
           : getStockChartSeriesFallback(stockRange)
       );
+      if (cachedComparisonForRange.length >= 2) {
+        setIsComparisonChartLoading(false);
+      }
 
       const hasVisibleCachedData =
         cachedSnapshot.trend.length > 1 || cachedComparisonForRange.length > 1;
       if (isBootstrapping && hasVisibleCachedData) {
         setIsBootstrapping(false);
-      }
-
-      if (showBackgroundSync && hasVisibleCachedData) {
-        beginBackgroundSync();
-        didStartBackgroundSync = true;
       }
 
       const [latestSnapshot, latestComparison] = await Promise.all([
@@ -656,20 +650,18 @@ export default function AnalyticsScreen() {
           ? latestComparison
           : getStockChartSeriesFallback(stockRange)
       );
+      setIsComparisonChartLoading(false);
     } finally {
-      if (didStartBackgroundSync) {
-        endBackgroundSync();
-      }
-
-      if (requestId === refreshRequestIdRef.current && isBootstrapping) {
-        setIsBootstrapping(false);
+      if (requestId === refreshRequestIdRef.current) {
+        setIsComparisonChartLoading(false);
+        if (isBootstrapping) {
+          setIsBootstrapping(false);
+        }
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- isBootstrapping intentionally omitted; stale `true` triggers no-op setIsBootstrapping(false)
   }, [
-    beginBackgroundSync,
     comparisonIndexCode,
-    endBackgroundSync,
     trendRange,
   ]);
 
@@ -1042,33 +1034,27 @@ export default function AnalyticsScreen() {
                   ))}
                 </View>
 
-                <View className="mt-2 flex-row items-center justify-end">
-                  <AppBackgroundRefreshIndicator
-                    visible={isBackgroundSyncing}
-                    label="Refreshing"
-                  />
-                </View>
-
-                <View
-                  className="mt-4"
-                  style={{ opacity: isBackgroundSyncing ? 0.72 : 1 }}
-                >
-                  <StockLineChart
-                    points={portfolioComparisonChartPoints}
-                    secondaryPoints={indexComparisonChartPoints}
-                    lineColor={APP_COLORS.success.green}
-                    secondaryLineColor={comparisonLineColor}
-                    gridColor={chartGridColor}
-                    emptyLabel="Not enough data for comparison chart"
-                    height={206}
-                    interactive
-                    curved
-                    showHorizontalGuide={false}
-                    showSelectedSecondaryMarker
-                    onPointSelected={(point) =>
-                      setSelectedComparisonPointTimestamp(point?.timestamp ?? null)
-                    }
-                  />
+                <View className="mt-4">
+                  {isComparisonChartLoading ? (
+                    <AppChartSkeleton height={206} />
+                  ) : (
+                    <StockLineChart
+                      points={portfolioComparisonChartPoints}
+                      secondaryPoints={indexComparisonChartPoints}
+                      lineColor={APP_COLORS.success.green}
+                      secondaryLineColor={comparisonLineColor}
+                      gridColor={chartGridColor}
+                      emptyLabel="Not enough data for comparison chart"
+                      height={206}
+                      interactive
+                      curved
+                      showHorizontalGuide={false}
+                      showSelectedSecondaryMarker
+                      onPointSelected={(point) =>
+                        setSelectedComparisonPointTimestamp(point?.timestamp ?? null)
+                      }
+                    />
+                  )}
                 </View>
               </View>
 

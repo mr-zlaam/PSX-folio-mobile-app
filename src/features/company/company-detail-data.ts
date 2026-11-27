@@ -1,4 +1,5 @@
 import * as FileSystem from "expo-file-system/legacy";
+import { psxFetchHtml } from "@/src/lib/psx-client";
 
 const PSX_COMPANY_BASE_URL = "https://dps.psx.com.pk/company";
 const COMPANY_SECTION_IDS = [
@@ -662,20 +663,9 @@ async function readCompanyDetailFromCache(
 
 async function fetchCompanyDetailHtml(symbol: string): Promise<string> {
   const normalizedSymbol = normalizeSymbol(symbol);
-  const response = await fetch(
-    `${PSX_COMPANY_BASE_URL}/${encodeURIComponent(normalizedSymbol)}`,
-    {
-      headers: {
-        Accept: "text/html",
-      },
-    }
+  const html = await psxFetchHtml(
+    `${PSX_COMPANY_BASE_URL}/${encodeURIComponent(normalizedSymbol)}`
   );
-
-  if (!response.ok) {
-    throw new Error(`Company detail request failed (${response.status})`);
-  }
-
-  const html = await response.text();
   if (html.trim().length === 0) {
     throw new Error("Company detail response is empty");
   }
@@ -721,20 +711,9 @@ export async function fetchCompanyReports(
   }
 
   try {
-    const response = await fetch(
-      `${PSX_COMPANY_BASE_URL}/reports/${encodeURIComponent(normalizedSymbol)}`,
-      {
-        headers: {
-          Accept: "text/html",
-        },
-      }
+    const html = await psxFetchHtml(
+      `${PSX_COMPANY_BASE_URL}/reports/${encodeURIComponent(normalizedSymbol)}`
     );
-
-    if (!response.ok) {
-      return [];
-    }
-
-    const html = await response.text();
     const tableMatch = html.match(/<table\b[\s\S]*?<\/table>/i);
     if (!tableMatch) {
       return [];

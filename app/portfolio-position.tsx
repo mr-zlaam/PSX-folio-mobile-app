@@ -13,7 +13,6 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { useColorScheme } from "nativewind";
 import AppButton from "@/components/ui/app-button";
 import AppBackIconButton from "@/components/ui/app-back-icon-button";
-import AppBackgroundRefreshIndicator from "@/components/ui/app-background-refresh-indicator";
 import {
   AppChartSkeleton,
   AppDetailScreenSkeleton,
@@ -25,6 +24,7 @@ import {
   getPortfolioHoldingsWithLatestQuotes,
   PortfolioHolding,
 } from "@/src/features/portfolio/portfolio-data";
+import { hasUsablePortfolioHoldingQuote } from "@/src/features/trade/quote-availability";
 import { useShariahSymbols } from "@/src/features/market/shariah-symbols";
 import {
   formatPKRAmount,
@@ -39,7 +39,6 @@ import {
   StockChartRange,
   StockChartSeries,
 } from "@/src/features/trade/stock-chart-data";
-import { useBackgroundSyncIndicator } from "@/src/lib/use-background-sync-indicator";
 import { APP_COLORS } from "@/src/theme/colors";
 
 const POSITION_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
@@ -166,15 +165,9 @@ export default function PortfolioPositionScreen() {
   const [selectedChartPoint, setSelectedChartPoint] =
     React.useState<StockChartPoint | null>(null);
   const chartRequestIdRef = React.useRef(0);
-  const {
-    isBackgroundSyncing,
-    beginBackgroundSync,
-    endBackgroundSync,
-  } = useBackgroundSyncIndicator();
 
   const refreshPosition = React.useCallback(
     async (showLoader = false, forceLive = false) => {
-      let didStartBackgroundSync = false;
       if (showLoader) {
         setIsInitialLoading(true);
       }
@@ -188,22 +181,13 @@ export default function PortfolioPositionScreen() {
         const cachedHoldings = await getPortfolioHoldingsWithCachedQuotes();
         const cachedHolding =
           cachedHoldings.find((item) => item.symbol === normalizedSymbol) ?? null;
-        const hasUsableCachedHolding = Boolean(
-          cachedHolding &&
-            (cachedHolding.asOf !== null ||
-              cachedHolding.currentPrice > 0 ||
-              cachedHolding.previousClose > 0)
-        );
-        if (cachedHolding) {
+        const hasUsableCachedHolding =
+          hasUsablePortfolioHoldingQuote(cachedHolding);
+        if (cachedHolding && hasUsableCachedHolding) {
           setHolding(cachedHolding);
-          if (showLoader && hasUsableCachedHolding) {
+          if (showLoader) {
             setIsInitialLoading(false);
           }
-        }
-
-        if (hasUsableCachedHolding && !showLoader) {
-          beginBackgroundSync();
-          didStartBackgroundSync = true;
         }
 
         const latestHoldings = await getPortfolioHoldingsWithLatestQuotes({
@@ -213,15 +197,12 @@ export default function PortfolioPositionScreen() {
           latestHoldings.find((item) => item.symbol === normalizedSymbol) ?? null;
         setHolding(nextHolding);
       } finally {
-        if (didStartBackgroundSync) {
-          endBackgroundSync();
-        }
         if (showLoader) {
           setIsInitialLoading(false);
         }
       }
     },
-    [beginBackgroundSync, endBackgroundSync, normalizedSymbol]
+    [normalizedSymbol]
   );
 
   const handleTradeAction = React.useCallback(
@@ -242,14 +223,10 @@ export default function PortfolioPositionScreen() {
     [holding, router]
   );
 
-  const hasChartPointsRef = React.useRef(false);
-  hasChartPointsRef.current = chartSeries.points.length >= 2;
-
   const refreshChart = React.useCallback(
     async (range: StockChartRange, showLoader = false, forceLive = false) => {
       const requestId = chartRequestIdRef.current + 1;
       chartRequestIdRef.current = requestId;
-      let didStartBackgroundSync = false;
 
       if (normalizedSymbol.length === 0) {
         if (requestId === chartRequestIdRef.current) {
@@ -264,7 +241,7 @@ export default function PortfolioPositionScreen() {
       if (memSeries && hasMemSeries) {
         setChartSeries(memSeries);
         setIsChartLoading(false);
-      } else if (showLoader && !hasChartPointsRef.current) {
+      } else if (showLoader) {
         setIsChartLoading(true);
       }
 
@@ -288,11 +265,6 @@ export default function PortfolioPositionScreen() {
           }
         }
 
-        if (hasUsableCachedSeries) {
-          beginBackgroundSync();
-          didStartBackgroundSync = true;
-        }
-
         const latestSeries = await getLatestStockChartSeries(normalizedSymbol, range, {
           forceLive,
         });
@@ -304,15 +276,12 @@ export default function PortfolioPositionScreen() {
           }
         }
       } finally {
-        if (didStartBackgroundSync) {
-          endBackgroundSync();
-        }
         if (showLoader && requestId === chartRequestIdRef.current) {
           setIsChartLoading(false);
         }
       }
     },
-    [beginBackgroundSync, endBackgroundSync, normalizedSymbol]
+    [normalizedSymbol]
   );
 
   const handlePullToRefresh = React.useCallback(async () => {
@@ -333,7 +302,7 @@ export default function PortfolioPositionScreen() {
 
   React.useEffect(() => {
     setSelectedChartPoint(null);
-    void refreshChart(chartRange, !hasChartPointsRef.current, false);
+    void refreshChart(chartRange, true, false);
   }, [chartRange, refreshChart]);
 
   React.useEffect(() => {
@@ -580,13 +549,6 @@ export default function PortfolioPositionScreen() {
                       onPress={() => setChartRange(rangeOption)}
                     />
                   ))}
-                </View>
-
-                <View className="mt-2 flex-row items-center justify-end">
-                  <AppBackgroundRefreshIndicator
-                    visible={isBackgroundSyncing}
-                    label="Refreshing"
-                  />
                 </View>
 
                 {selectedChartPoint ? (
