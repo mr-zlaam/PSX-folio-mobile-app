@@ -1,4 +1,11 @@
+import { File as ExpoFile } from "expo-file-system";
 import * as FileSystem from "expo-file-system/legacy";
+import {
+  decodeUtf8Bytes,
+  isZipArchiveBytes,
+  parseXlsxArchiveTables,
+  XlsxSheetTable,
+} from "@/src/features/backup/xlsx-reader";
 import {
   BonusShareRecord,
   getSavedBonusShareRecords,
@@ -50,7 +57,9 @@ type RawColumn =
   | "finalAmount"
   | "taxpayerProfile";
 
-type RawRow = Partial<Record<RawColumn, string>>;
+type RawRow = Partial<Record<RawColumn, string>> & {
+  entity?: RawEntity;
+};
 
 type BackupSnapshot = {
   exportedAt: string;
@@ -108,7 +117,12 @@ function normalizeSymbol(value: string): string {
 }
 
 function parseFiniteNumber(value: string): number | null {
-  const trimmedValue = value.trim();
+  const trimmedValue = value
+    .trim()
+    .replace(/,/g, "")
+    .replace(/^pkr\s*/i, "")
+    .replace(/%$/, "")
+    .trim();
   if (trimmedValue.length === 0) {
     return null;
   }
@@ -119,6 +133,41 @@ function parseFiniteNumber(value: string): number | null {
   }
 
   return parsedValue;
+}
+
+function normalizeDateString(rawValue: string, fallbackIso: string): string {
+  const trimmed = rawValue.trim();
+  if (trimmed.length === 0 || trimmed === "-") {
+    return fallbackIso;
+  }
+
+  const directTime = Date.parse(trimmed);
+  if (!Number.isNaN(directTime)) {
+    return new Date(directTime).toISOString();
+  }
+
+  // Excel serial date number (e.g. 46167 or 46167.61534)
+  const numericSerial = Number(trimmed);
+  if (
+    Number.isFinite(numericSerial) &&
+    numericSerial > 20000 &&
+    numericSerial < 90000
+  ) {
+    const utcMs = Math.round((numericSerial - 25569) * 86400 * 1000);
+    const serialDate = new Date(utcMs);
+    if (!Number.isNaN(serialDate.getTime())) {
+      return serialDate.toISOString();
+    }
+  }
+
+  // Handle en-PK locale format like "25 May 2026, 02:46 pm" or "25/05/2026"
+  const cleaned = trimmed.replace(/\s+/g, " ").replace(/,/g, "");
+  const fallbackTime = Date.parse(cleaned);
+  if (!Number.isNaN(fallbackTime)) {
+    return new Date(fallbackTime).toISOString();
+  }
+
+  return fallbackIso;
 }
 
 function escapeHtml(rawValue: string): string {
@@ -545,16 +594,15 @@ function buildWorkbookHtml(snapshot: BackupSnapshot, rawRows: RawRow[]): string 
 </html>`;
 }
 
-function parseRawTableFromWorkbookHtml(workbookHtml: string): string[][] {
-  const tableMatch = workbookHtml.match(
-    /<table[^>]*id=["']psx-backup-raw["'][^>]*>([\s\S]*?)<\/table>/i
-  );
-  if (!tableMatch) {
-    throw new Error("Backup data table not found in workbook file.");
-  }
+type ParsedBackupData = {
+  trades: TradeOrderRecord[];
+  deposits: DepositRecord[];
+  dividends: DividendRecord[];
+  bonuses: BonusShareRecord[];
+};
 
-  const tableContent = tableMatch[1];
-  const rowMatches = tableContent.match(/<tr[^>]*>[\s\S]*?<\/tr>/gi) ?? [];
+function parseHtmlTableRows(tableInnerHtml: string): string[][] {
+  const rowMatches = tableInnerHtml.match(/<tr[^>]*>[\s\S]*?<\/tr>/gi) ?? [];
   const rows: string[][] = [];
 
   for (const rowHtml of rowMatches) {
@@ -567,11 +615,23 @@ function parseRawTableFromWorkbookHtml(workbookHtml: string): string[][] {
       return decodeHtml(innerValue).trim();
     });
 
-    if (cells.length > 0) {
+    if (cells.some((cell) => cell.length > 0)) {
       rows.push(cells);
     }
   }
 
+  return rows;
+}
+
+function parseRawTableFromWorkbookHtml(workbookHtml: string): string[][] {
+  const tableMatch = workbookHtml.match(
+    /<table[^>]*id=["']psx-backup-raw["'][^>]*>([\s\S]*?)<\/table>/i
+  );
+  if (!tableMatch?.[1]) {
+    throw new Error("Backup data table not found in workbook file.");
+  }
+
+  const rows = parseHtmlTableRows(tableMatch[1]);
   if (rows.length < 1) {
     throw new Error("Workbook backup is empty.");
   }
@@ -579,52 +639,166 @@ function parseRawTableFromWorkbookHtml(workbookHtml: string): string[][] {
   return rows;
 }
 
-function parseFlatRows(parsedRows: string[][]): {
-  trades: TradeOrderRecord[];
-  deposits: DepositRecord[];
-  dividends: DividendRecord[];
-  bonuses: BonusShareRecord[];
-} {
-  const headerCells = parsedRows[0].map((cell) => cell.replace(/^\uFEFF/, ""));
+function parseAllTablesFromHtmlOrXml(content: string): XlsxSheetTable[] {
+  const tables: XlsxSheetTable[] = [];
+
+  // HTML <table> blocks
+  const htmlTableRegex = /<table\b([^>]*)>([\s\S]*?)<\/table>/gi;
+  let match = htmlTableRegex.exec(content);
+  let tableIdx = 1;
+  while (match !== null) {
+    const attrs = match[1] ?? "";
+    const idMatch = attrs.match(/\bid=["']([^"']+)["']/i);
+    const rows = parseHtmlTableRows(match[2] ?? "");
+    if (rows.length > 0) {
+      tables.push({
+        name: idMatch?.[1] ?? `html_table_${tableIdx}`,
+        rows,
+      });
+      tableIdx += 1;
+    }
+    match = htmlTableRegex.exec(content);
+  }
+
+  // SpreadsheetML XML <Worksheet><Table><Row><Cell><Data> blocks
+  if (tables.length === 0 && /<(?:ss:)?Worksheet\b/i.test(content)) {
+    const wsRegex =
+      /<(?:ss:)?Worksheet\b([^>]*)>([\s\S]*?)<\/(?:ss:)?Worksheet>/gi;
+    let wsMatch = wsRegex.exec(content);
+    let wsIdx = 1;
+    while (wsMatch !== null) {
+      const wsAttrs = wsMatch[1] ?? "";
+      const wsName =
+        wsAttrs.match(/\b(?:ss:)?Name=["']([^"']+)["']/i)?.[1] ??
+        `xml_sheet_${wsIdx}`;
+      const wsBody = wsMatch[2] ?? "";
+      const rowMatches =
+        wsBody.match(/<(?:ss:)?Row\b[^>]*>[\s\S]*?<\/(?:ss:)?Row>/gi) ?? [];
+      const rows: string[][] = [];
+
+      for (const rowBlock of rowMatches) {
+        const cellMatches =
+          rowBlock.match(/<(?:ss:)?Cell\b[^>]*>[\s\S]*?<\/(?:ss:)?Cell>/gi) ??
+          [];
+        const rowCells: string[] = [];
+        let colCursor = 0;
+        for (const cellBlock of cellMatches) {
+          const idxAttr = cellBlock.match(/\b(?:ss:)?Index=["'](\d+)["']/i);
+          if (idxAttr?.[1]) {
+            const targetCol = Math.max(0, Number.parseInt(idxAttr[1], 10) - 1);
+            while (rowCells.length < targetCol) {
+              rowCells.push("");
+            }
+            colCursor = targetCol;
+          }
+          const dataMatch = cellBlock.match(
+            /<(?:ss:)?Data\b[^>]*>([\s\S]*?)<\/(?:ss:)?Data>/i
+          );
+          const cellText = dataMatch?.[1]
+            ? decodeHtml(dataMatch[1].replace(/<[^>]+>/g, "")).trim()
+            : "";
+          rowCells[colCursor] = cellText;
+          colCursor += 1;
+        }
+        if (rowCells.some((c) => c.length > 0)) {
+          rows.push(rowCells);
+        }
+      }
+
+      if (rows.length > 0) {
+        tables.push({ name: wsName, rows });
+        wsIdx += 1;
+      }
+      wsMatch = wsRegex.exec(content);
+    }
+  }
+
+  return tables;
+}
+
+function normalizeHeaderKey(value: string): string {
+  return value
+    .replace(/^\uFEFF/, "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+}
+
+function parseFlatRows(parsedRows: string[][]): ParsedBackupData {
+  if (parsedRows.length === 0) {
+    return { trades: [], deposits: [], dividends: [], bonuses: [] };
+  }
+
+  let headerRowIndex = 0;
+  for (let i = 0; i < parsedRows.length; i += 1) {
+    const normalizedRow = parsedRows[i]!.map(normalizeHeaderKey);
+    if (
+      normalizedRow.includes("entity") &&
+      (normalizedRow.includes("symbol") ||
+        normalizedRow.includes("occurredat") ||
+        normalizedRow.includes("amount"))
+    ) {
+      headerRowIndex = i;
+      break;
+    }
+  }
+
+  const headerCells = parsedRows[headerRowIndex]!.map(normalizeHeaderKey);
   const columnIndex = new Map<string, number>();
   headerCells.forEach((column, index) => {
-    columnIndex.set(column, index);
+    if (column.length > 0 && !columnIndex.has(column)) {
+      columnIndex.set(column, index);
+    }
   });
 
-  const getCell = (row: string[], column: RawColumn): string => {
-    const index = columnIndex.get(column);
-    if (typeof index !== "number") {
-      return "";
+  const getCell = (row: string[], ...candidates: string[]): string => {
+    for (const candidate of candidates) {
+      const index = columnIndex.get(normalizeHeaderKey(candidate));
+      if (typeof index === "number") {
+        const val = row[index];
+        if (typeof val === "string" && val.trim().length > 0) {
+          return val.trim();
+        }
+      }
     }
-    return row[index] ?? "";
+    return "";
   };
 
+  const nowIso = new Date().toISOString();
   const trades: TradeOrderRecord[] = [];
   const deposits: DepositRecord[] = [];
   const dividends: DividendRecord[] = [];
   const bonuses: BonusShareRecord[] = [];
 
-  for (let rowIndex = 1; rowIndex < parsedRows.length; rowIndex += 1) {
-    const row = parsedRows[rowIndex];
-    const entityValue = getCell(row, "entity").trim().toLowerCase() as RawEntity;
+  for (
+    let rowIndex = headerRowIndex + 1;
+    rowIndex < parsedRows.length;
+    rowIndex += 1
+  ) {
+    const row = parsedRows[rowIndex]!;
+    const entityValue = getCell(row, "entity", "type")
+      .trim()
+      .toLowerCase();
 
     if (entityValue === "trade") {
-      const id = getCell(row, "id").trim();
-      const createdAt = getCell(row, "createdAt").trim();
-      const tradedAt = getCell(row, "occurredAt").trim();
-      const symbol = normalizeSymbol(getCell(row, "symbol"));
-      const sideRaw = getCell(row, "side").trim();
-      const brokerModeRaw = getCell(row, "brokerMode").trim();
-      const price = parseFiniteNumber(getCell(row, "price"));
-      const units = parseFiniteNumber(getCell(row, "units"));
+      const symbol = normalizeSymbol(getCell(row, "symbol", "ticker"));
+      const sideRaw = getCell(row, "side", "action").toLowerCase();
+      const side: "buy" | "sell" | null =
+        sideRaw === "buy" || sideRaw === "b"
+          ? "buy"
+          : sideRaw === "sell" || sideRaw === "s"
+            ? "sell"
+            : null;
+      const price = parseFiniteNumber(
+        getCell(row, "price", "avgBuyPrice", "averageBuyPrice")
+      );
+      const units = parseFiniteNumber(
+        getCell(row, "units", "shares", "quantity", "qty")
+      );
 
       if (
-        id.length === 0 ||
-        createdAt.length === 0 ||
-        tradedAt.length === 0 ||
         symbol.length === 0 ||
-        (sideRaw !== "buy" && sideRaw !== "sell") ||
-        (brokerModeRaw !== "saved" && brokerModeRaw !== "custom") ||
+        side === null ||
         price === null ||
         price <= 0 ||
         units === null ||
@@ -633,26 +807,44 @@ function parseFlatRows(parsedRows: string[][]): {
         continue;
       }
 
-      const brokerNameRaw = getCell(row, "brokerName").trim();
-      const brokerFeeTypeRaw = getCell(row, "brokerFeeType").trim();
-      const brokerFeeValueRaw = parseFiniteNumber(getCell(row, "brokerFeeValue"));
+      const tradedAt = normalizeDateString(
+        getCell(row, "occurredAt", "tradedAt", "dateTime", "date"),
+        nowIso
+      );
+      const createdAt = normalizeDateString(
+        getCell(row, "createdAt"),
+        tradedAt
+      );
+      const id =
+        getCell(row, "id") ||
+        `trade_import_${Date.now()}_${rowIndex}`;
+      const brokerModeRaw = getCell(row, "brokerMode").toLowerCase();
+      const brokerMode: "saved" | "custom" =
+        brokerModeRaw === "custom" ? "custom" : "saved";
+      const brokerNameRaw = getCell(row, "brokerName");
+      const brokerFeeTypeRaw = getCell(row, "brokerFeeType").toLowerCase();
+      const brokerFeeValueRaw = parseFiniteNumber(
+        getCell(row, "brokerFeeValue")
+      );
       const brokerFeePct = parseFiniteNumber(getCell(row, "brokerFeePct"));
-      const brokerFeeType =
-        brokerFeeTypeRaw === "fixed" || brokerFeeTypeRaw === "percentage"
-          ? brokerFeeTypeRaw
-          : "percentage";
+      const brokerFeeType: "fixed" | "percentage" =
+        brokerFeeTypeRaw === "fixed" ? "fixed" : "percentage";
       const brokerFeeValue =
-        brokerFeeValueRaw === null ? (brokerFeePct === null ? 0 : brokerFeePct) : brokerFeeValueRaw;
+        brokerFeeValueRaw === null
+          ? brokerFeePct === null
+            ? 0
+            : brokerFeePct
+          : brokerFeeValueRaw;
 
       trades.push({
         id,
         createdAt,
         tradedAt,
         symbol,
-        side: sideRaw,
+        side,
         price,
         units: Math.round(units),
-        brokerMode: brokerModeRaw,
+        brokerMode,
         brokerName: brokerNameRaw.length > 0 ? brokerNameRaw : null,
         brokerFeeType,
         brokerFeeValue,
@@ -661,21 +853,23 @@ function parseFlatRows(parsedRows: string[][]): {
     }
 
     if (entityValue === "deposit") {
-      const id = getCell(row, "id").trim();
-      const createdAt = getCell(row, "createdAt").trim();
-      const depositedAt = getCell(row, "occurredAt").trim();
-      const amount = parseFiniteNumber(getCell(row, "amount"));
-      const noteRaw = getCell(row, "note").trim();
-
-      if (
-        id.length === 0 ||
-        createdAt.length === 0 ||
-        depositedAt.length === 0 ||
-        amount === null ||
-        amount <= 0
-      ) {
+      const amount = parseFiniteNumber(getCell(row, "amount", "value"));
+      if (amount === null || amount <= 0) {
         continue;
       }
+
+      const depositedAt = normalizeDateString(
+        getCell(row, "occurredAt", "depositedAt", "dateTime", "date"),
+        nowIso
+      );
+      const createdAt = normalizeDateString(
+        getCell(row, "createdAt"),
+        depositedAt
+      );
+      const id =
+        getCell(row, "id") ||
+        `deposit_import_${Date.now()}_${rowIndex}`;
+      const noteRaw = getCell(row, "note", "notes", "description");
 
       deposits.push({
         id,
@@ -688,42 +882,54 @@ function parseFlatRows(parsedRows: string[][]): {
     }
 
     if (entityValue === "dividend") {
-      const id = getCell(row, "id").trim();
-      const createdAt = getCell(row, "createdAt").trim();
-      const dividendDate = getCell(row, "occurredAt").trim();
-      const symbol = normalizeSymbol(getCell(row, "symbol"));
-      const shares = parseFiniteNumber(getCell(row, "shares"));
-      const dividendPerShare = parseFiniteNumber(getCell(row, "dividendPerShare"));
-      const taxDeductionPct = parseFiniteNumber(getCell(row, "taxDeductionPct"));
-      const taxDeductionAmount = parseFiniteNumber(getCell(row, "taxDeductionAmount"));
-      const zakatAmount = parseFiniteNumber(getCell(row, "zakatAmount"));
-      const grossAmount = parseFiniteNumber(getCell(row, "grossAmount"));
-      const finalAmount = parseFiniteNumber(getCell(row, "finalAmount"));
-      const taxpayerProfileRaw = getCell(row, "taxpayerProfile").trim();
+      const symbol = normalizeSymbol(getCell(row, "symbol", "ticker"));
+      const shares = parseFiniteNumber(
+        getCell(row, "shares", "units", "quantity", "qty")
+      );
+      const dividendPerShare = parseFiniteNumber(
+        getCell(row, "dividendPerShare", "dps", "price")
+      );
 
       if (
-        id.length === 0 ||
-        createdAt.length === 0 ||
-        dividendDate.length === 0 ||
         symbol.length === 0 ||
         shares === null ||
         shares <= 0 ||
         dividendPerShare === null ||
-        dividendPerShare <= 0 ||
-        taxDeductionPct === null ||
-        taxDeductionPct < 0 ||
-        taxDeductionAmount === null ||
-        taxDeductionAmount < 0 ||
-        zakatAmount === null ||
-        zakatAmount < 0 ||
-        grossAmount === null ||
-        grossAmount <= 0 ||
-        finalAmount === null ||
-        finalAmount < 0 ||
-        (taxpayerProfileRaw !== "filer" && taxpayerProfileRaw !== "nonFiler")
+        dividendPerShare <= 0
       ) {
         continue;
       }
+
+      const computedGross = shares * dividendPerShare;
+      const grossAmount =
+        parseFiniteNumber(getCell(row, "grossAmount")) ?? computedGross;
+      const taxDeductionPct =
+        parseFiniteNumber(getCell(row, "taxDeductionPct", "taxPct")) ?? 15;
+      const taxDeductionAmount =
+        parseFiniteNumber(getCell(row, "taxDeductionAmount", "taxAmount")) ??
+        (grossAmount * taxDeductionPct) / 100;
+      const zakatAmount =
+        parseFiniteNumber(getCell(row, "zakatAmount", "zakat")) ?? 0;
+      const finalAmount =
+        parseFiniteNumber(getCell(row, "finalAmount", "amount", "netAmount")) ??
+        Math.max(0, grossAmount - taxDeductionAmount - zakatAmount);
+      const taxpayerProfileRaw = getCell(
+        row,
+        "taxpayerProfile"
+      ).toLowerCase();
+      const taxpayerProfile: "filer" | "nonFiler" =
+        taxpayerProfileRaw === "nonfiler" ? "nonFiler" : "filer";
+      const dividendDate = normalizeDateString(
+        getCell(row, "occurredAt", "dividendDate", "dateTime", "date"),
+        nowIso
+      );
+      const createdAt = normalizeDateString(
+        getCell(row, "createdAt"),
+        dividendDate
+      );
+      const id =
+        getCell(row, "id") ||
+        `dividend_import_${Date.now()}_${rowIndex}`;
 
       dividends.push({
         id,
@@ -731,34 +937,38 @@ function parseFlatRows(parsedRows: string[][]): {
         symbol,
         shares: Math.round(shares),
         dividendPerShare,
-        taxDeductionPct,
-        taxDeductionAmount,
-        zakatAmount,
-        grossAmount,
-        finalAmount,
-        taxpayerProfile: taxpayerProfileRaw,
+        taxDeductionPct: Math.max(0, taxDeductionPct),
+        taxDeductionAmount: Math.max(0, taxDeductionAmount),
+        zakatAmount: Math.max(0, zakatAmount),
+        grossAmount: Math.max(0, grossAmount),
+        finalAmount: Math.max(0, finalAmount),
+        taxpayerProfile,
         dividendDate,
       });
       continue;
     }
 
-    if (entityValue === "bonus") {
-      const id = getCell(row, "id").trim();
-      const createdAt = getCell(row, "createdAt").trim();
-      const awardedAt = getCell(row, "occurredAt").trim();
-      const symbol = normalizeSymbol(getCell(row, "symbol"));
-      const units = parseFiniteNumber(getCell(row, "units"));
+    if (entityValue === "bonus" || entityValue === "bonus_share") {
+      const symbol = normalizeSymbol(getCell(row, "symbol", "ticker"));
+      const units = parseFiniteNumber(
+        getCell(row, "units", "shares", "quantity", "qty")
+      );
 
-      if (
-        id.length === 0 ||
-        createdAt.length === 0 ||
-        awardedAt.length === 0 ||
-        symbol.length === 0 ||
-        units === null ||
-        units <= 0
-      ) {
+      if (symbol.length === 0 || units === null || units <= 0) {
         continue;
       }
+
+      const awardedAt = normalizeDateString(
+        getCell(row, "occurredAt", "awardedAt", "dateTime", "date"),
+        nowIso
+      );
+      const createdAt = normalizeDateString(
+        getCell(row, "createdAt"),
+        awardedAt
+      );
+      const id =
+        getCell(row, "id") ||
+        `bonus_import_${Date.now()}_${rowIndex}`;
 
       bonuses.push({
         id,
@@ -776,6 +986,352 @@ function parseFlatRows(parsedRows: string[][]): {
     dividends,
     bonuses,
   };
+}
+
+function hasAnyBackupData(data: ParsedBackupData): boolean {
+  return (
+    data.trades.length > 0 ||
+    data.deposits.length > 0 ||
+    data.dividends.length > 0 ||
+    data.bonuses.length > 0
+  );
+}
+
+function extractBackupRecordsFromTables(
+  tables: XlsxSheetTable[]
+): ParsedBackupData | null {
+  // 1. Check if any sheet/table has the raw backup schema (`entity` header row)
+  for (const table of tables) {
+    for (let rowIndex = 0; rowIndex < table.rows.length; rowIndex += 1) {
+      const normalizedCells = table.rows[rowIndex]!.map(normalizeHeaderKey);
+      if (
+        normalizedCells.includes("entity") &&
+        (normalizedCells.includes("symbol") ||
+          normalizedCells.includes("occurredat") ||
+          normalizedCells.includes("amount"))
+      ) {
+        const parsed = parseFlatRows(table.rows.slice(rowIndex));
+        if (hasAnyBackupData(parsed)) {
+          return parsed;
+        }
+      }
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const combined: ParsedBackupData = {
+    trades: [],
+    deposits: [],
+    dividends: [],
+    bonuses: [],
+  };
+  const fallbackHoldingTrades: TradeOrderRecord[] = [];
+
+  for (const table of tables) {
+    let index = 0;
+    while (index < table.rows.length) {
+      const headerRow = table.rows[index]!;
+      const normHeaders = headerRow.map(normalizeHeaderKey);
+
+      const getColIdx = (...names: string[]): number => {
+        for (const name of names) {
+          const target = normalizeHeaderKey(name);
+          const found = normHeaders.indexOf(target);
+          if (found >= 0) {
+            return found;
+          }
+        }
+        return -1;
+      };
+
+      // Check for Transactions table: Type | Side | Symbol | Date Time | Quantity | Price (PKR) | Amount (PKR) | Note
+      const typeCol = getColIdx("type", "transactiontype");
+      const sideCol = getColIdx("side", "action");
+      const symbolCol = getColIdx("symbol", "ticker", "scrip");
+      const dateCol = getColIdx(
+        "datetime",
+        "date",
+        "occurredat",
+        "tradedat",
+        "depositedat",
+        "dividenddate",
+        "awardedat"
+      );
+      const qtyCol = getColIdx("quantity", "units", "shares", "qty");
+      const priceCol = getColIdx(
+        "pricepkr",
+        "price",
+        "dividendpershare",
+        "dps"
+      );
+      const amountCol = getColIdx("amountpkr", "amount", "finalamount", "netamount");
+      const noteCol = getColIdx("note", "notes", "remarks");
+
+      if (typeCol >= 0 && symbolCol >= 0 && (qtyCol >= 0 || amountCol >= 0)) {
+        index += 1;
+        while (index < table.rows.length) {
+          const row = table.rows[index]!;
+          const rowNorm = row.map(normalizeHeaderKey);
+          if (rowNorm.includes("entity") && rowNorm.includes("symbol")) {
+            break;
+          }
+          const rawType = (row[typeCol] ?? "").trim().toLowerCase();
+          if (
+            rawType !== "trade" &&
+            rawType !== "deposit" &&
+            rawType !== "dividend" &&
+            rawType !== "bonus"
+          ) {
+            if (
+              rowNorm.includes("symbol") &&
+              (rowNorm.includes("units") || rowNorm.includes("company"))
+            ) {
+              break;
+            }
+            index += 1;
+            continue;
+          }
+
+          const dateIso = normalizeDateString(
+            dateCol >= 0 ? (row[dateCol] ?? "") : "",
+            nowIso
+          );
+          const noteText = noteCol >= 0 ? (row[noteCol] ?? "").trim() : "";
+
+          if (rawType === "trade") {
+            const symbol = normalizeSymbol(row[symbolCol] ?? "");
+            const sideText = (sideCol >= 0 ? (row[sideCol] ?? "") : "")
+              .trim()
+              .toLowerCase();
+            const side: "buy" | "sell" =
+              sideText === "sell" || sideText === "s" ? "sell" : "buy";
+            const units = parseFiniteNumber(
+              qtyCol >= 0 ? (row[qtyCol] ?? "") : ""
+            );
+            const price = parseFiniteNumber(
+              priceCol >= 0 ? (row[priceCol] ?? "") : ""
+            );
+
+            if (
+              symbol.length > 0 &&
+              units !== null &&
+              units > 0 &&
+              price !== null &&
+              price > 0
+            ) {
+              let brokerMode: "saved" | "custom" = "saved";
+              let brokerName: string | null = null;
+              const brokerMatch = noteText.match(/^(.*?)\s*\((saved|custom)\)$/i);
+              if (brokerMatch) {
+                brokerName = brokerMatch[1]?.trim() || null;
+                brokerMode =
+                  brokerMatch[2]?.toLowerCase() === "custom"
+                    ? "custom"
+                    : "saved";
+              } else if (noteText.toLowerCase() === "custom") {
+                brokerMode = "custom";
+              } else if (
+                noteText.length > 0 &&
+                noteText.toLowerCase() !== "saved"
+              ) {
+                brokerName = noteText;
+              }
+
+              combined.trades.push({
+                id: `tx_trade_${Date.now()}_${combined.trades.length + 1}`,
+                createdAt: dateIso,
+                tradedAt: dateIso,
+                symbol,
+                side,
+                price,
+                units: Math.round(units),
+                brokerMode,
+                brokerName,
+                brokerFeeType: "percentage",
+                brokerFeeValue: 0,
+              });
+            }
+          } else if (rawType === "deposit") {
+            const amount = parseFiniteNumber(
+              amountCol >= 0 ? (row[amountCol] ?? "") : ""
+            );
+            if (amount !== null && amount > 0) {
+              combined.deposits.push({
+                id: `tx_deposit_${Date.now()}_${combined.deposits.length + 1}`,
+                createdAt: dateIso,
+                depositedAt: dateIso,
+                amount,
+                note: noteText.length > 0 ? noteText : null,
+              });
+            }
+          } else if (rawType === "dividend") {
+            const symbol = normalizeSymbol(row[symbolCol] ?? "");
+            const shares = parseFiniteNumber(
+              qtyCol >= 0 ? (row[qtyCol] ?? "") : ""
+            );
+            const dividendPerShare = parseFiniteNumber(
+              priceCol >= 0 ? (row[priceCol] ?? "") : ""
+            );
+            const finalAmountRaw = parseFiniteNumber(
+              amountCol >= 0 ? (row[amountCol] ?? "") : ""
+            );
+
+            if (
+              symbol.length > 0 &&
+              shares !== null &&
+              shares > 0 &&
+              dividendPerShare !== null &&
+              dividendPerShare > 0
+            ) {
+              const grossAmount = shares * dividendPerShare;
+              const taxMatch = noteText.match(/([0-9]+(?:\.[0-9]+)?)\s*%/);
+              const taxDeductionPct = taxMatch?.[1]
+                ? Number(taxMatch[1])
+                : 15;
+              const finalAmount =
+                finalAmountRaw ??
+                grossAmount * (1 - taxDeductionPct / 100);
+              const taxDeductionAmount = Math.max(
+                0,
+                grossAmount - finalAmount
+              );
+
+              combined.dividends.push({
+                id: `tx_dividend_${Date.now()}_${combined.dividends.length + 1}`,
+                createdAt: dateIso,
+                dividendDate: dateIso,
+                symbol,
+                shares: Math.round(shares),
+                dividendPerShare,
+                taxDeductionPct,
+                taxDeductionAmount,
+                zakatAmount: 0,
+                grossAmount,
+                finalAmount: Math.max(0, finalAmount),
+                taxpayerProfile:
+                  taxDeductionPct > 15 ? "nonFiler" : "filer",
+              });
+            }
+          } else if (rawType === "bonus") {
+            const symbol = normalizeSymbol(row[symbolCol] ?? "");
+            const units = parseFiniteNumber(
+              qtyCol >= 0 ? (row[qtyCol] ?? "") : ""
+            );
+            if (symbol.length > 0 && units !== null && units > 0) {
+              combined.bonuses.push({
+                id: `tx_bonus_${Date.now()}_${combined.bonuses.length + 1}`,
+                createdAt: dateIso,
+                awardedAt: dateIso,
+                symbol,
+                units: Math.round(units),
+              });
+            }
+          }
+
+          index += 1;
+        }
+        continue;
+      }
+
+      // Check for dedicated Trades sheet: Symbol | Side | Price | Units
+      if (symbolCol >= 0 && sideCol >= 0 && priceCol >= 0 && qtyCol >= 0) {
+        const subRows = [
+          ["entity", ...headerRow],
+          ...table.rows.slice(index + 1).map((r) => ["trade", ...r]),
+        ];
+        const parsedSub = parseFlatRows(subRows);
+        combined.trades.push(...parsedSub.trades);
+        break;
+      }
+
+      // Check for dedicated Dividends sheet: Symbol | Shares | DividendPerShare
+      const dpsCol = getColIdx("dividendpershare", "dps");
+      if (symbolCol >= 0 && dpsCol >= 0 && qtyCol >= 0) {
+        const subRows = [
+          ["entity", ...headerRow],
+          ...table.rows.slice(index + 1).map((r) => ["dividend", ...r]),
+        ];
+        const parsedSub = parseFlatRows(subRows);
+        combined.dividends.push(...parsedSub.dividends);
+        break;
+      }
+
+      // Check for dedicated Deposits sheet: DepositedAt/Date | Amount | Note
+      const depositedAtCol = getColIdx("depositedat");
+      if (symbolCol < 0 && amountCol >= 0 && (depositedAtCol >= 0 || dateCol >= 0)) {
+        const subRows = [
+          ["entity", ...headerRow],
+          ...table.rows.slice(index + 1).map((r) => ["deposit", ...r]),
+        ];
+        const parsedSub = parseFlatRows(subRows);
+        combined.deposits.push(...parsedSub.deposits);
+        break;
+      }
+
+      // Check for Holdings table: Symbol | Company | Sector | Units | Avg Buy Price
+      const avgBuyCol = getColIdx(
+        "avgbuyprice",
+        "averagebuyprice",
+        "avgprice",
+        "averageprice",
+        "buyprice"
+      );
+      const quoteTimeCol = getColIdx("quotetime", "asof", "date", "datetime");
+      if (symbolCol >= 0 && qtyCol >= 0 && avgBuyCol >= 0) {
+        index += 1;
+        while (index < table.rows.length) {
+          const row = table.rows[index]!;
+          const rowNorm = row.map(normalizeHeaderKey);
+          if (
+            (rowNorm.includes("type") && rowNorm.includes("symbol")) ||
+            (rowNorm.includes("entity") && rowNorm.includes("symbol"))
+          ) {
+            break;
+          }
+          const symbol = normalizeSymbol(row[symbolCol] ?? "");
+          const units = parseFiniteNumber(row[qtyCol] ?? "");
+          const avgPrice = parseFiniteNumber(row[avgBuyCol] ?? "");
+          const tradeDate = normalizeDateString(
+            quoteTimeCol >= 0 ? (row[quoteTimeCol] ?? "") : "",
+            nowIso
+          );
+
+          if (
+            symbol.length > 0 &&
+            !symbol.includes(" ") &&
+            units !== null &&
+            units > 0 &&
+            avgPrice !== null &&
+            avgPrice > 0
+          ) {
+            fallbackHoldingTrades.push({
+              id: `holding_trade_${Date.now()}_${fallbackHoldingTrades.length + 1}`,
+              createdAt: tradeDate,
+              tradedAt: tradeDate,
+              symbol,
+              side: "buy",
+              price: avgPrice,
+              units: Math.round(units),
+              brokerMode: "saved",
+              brokerName: null,
+              brokerFeeType: "percentage",
+              brokerFeeValue: 0,
+            });
+          }
+          index += 1;
+        }
+        continue;
+      }
+
+      index += 1;
+    }
+  }
+
+  if (combined.trades.length === 0 && fallbackHoldingTrades.length > 0) {
+    combined.trades.push(...fallbackHoldingTrades);
+  }
+
+  return hasAnyBackupData(combined) ? combined : null;
 }
 
 export async function exportPortfolioWorkbookBackup(): Promise<WorkbookExportSummary> {
@@ -800,10 +1356,9 @@ export async function exportPortfolioWorkbookBackup(): Promise<WorkbookExportSum
   };
 }
 
-async function importWorkbookContent(workbookContent: string): Promise<WorkbookImportSummary> {
-  const parsedRows = parseRawTableFromWorkbookHtml(workbookContent);
-  const parsed = parseFlatRows(parsedRows);
-
+async function applyParsedBackupData(
+  parsed: ParsedBackupData
+): Promise<WorkbookImportSummary> {
   await Promise.all([
     replaceSavedTradeOrders(parsed.trades),
     replaceSavedDepositRecords(parsed.deposits),
@@ -821,6 +1376,12 @@ async function importWorkbookContent(workbookContent: string): Promise<WorkbookI
     dividends: parsed.dividends.length,
     bonuses: parsed.bonuses.length,
   };
+}
+
+async function importWorkbookContent(workbookContent: string): Promise<WorkbookImportSummary> {
+  const parsedRows = parseRawTableFromWorkbookHtml(workbookContent);
+  const parsed = parseFlatRows(parsedRows);
+  return applyParsedBackupData(parsed);
 }
 
 function parseCsvLine(line: string): string[] {
@@ -848,9 +1409,10 @@ function parseCsvLine(line: string): string[] {
   return result;
 }
 
-function tryParseHoldingsFromCsv(content: string): TradeOrderRecord[] | null {
+function tryParseBackupFromCsv(content: string): ParsedBackupData | null {
   const lines = content
     .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
@@ -858,19 +1420,27 @@ function tryParseHoldingsFromCsv(content: string): TradeOrderRecord[] | null {
     return null;
   }
 
-  const headers = parseCsvLine(lines[0]!.replace(/^\uFEFF/, "")).map((h) =>
-    h.toLowerCase()
-  );
+  const allRows = lines.map((line) => parseCsvLine(line));
+  const extracted = extractBackupRecordsFromTables([
+    { name: "csv", rows: allRows },
+  ]);
+  if (extracted && hasAnyBackupData(extracted)) {
+    return extracted;
+  }
+
+  const headers = allRows[0]!.map((h) => normalizeHeaderKey(h));
   const symbolIdx = headers.findIndex((h) => h === "symbol" || h === "ticker");
   const unitsIdx = headers.findIndex(
     (h) => h === "units" || h === "shares" || h === "quantity" || h === "qty"
   );
   const priceIdx = headers.findIndex(
     (h) =>
-      h === "avg price" ||
-      h === "average price" ||
+      h === "avgprice" ||
+      h === "averageprice" ||
+      h === "avgbuyprice" ||
+      h === "averagebuyprice" ||
       h === "price" ||
-      h === "buy price"
+      h === "buyprice"
   );
 
   if (symbolIdx < 0 || unitsIdx < 0 || priceIdx < 0) {
@@ -879,11 +1449,11 @@ function tryParseHoldingsFromCsv(content: string): TradeOrderRecord[] | null {
 
   const nowIso = new Date().toISOString();
   const trades: TradeOrderRecord[] = [];
-  for (let index = 1; index < lines.length; index += 1) {
-    const cells = parseCsvLine(lines[index]!);
+  for (let index = 1; index < allRows.length; index += 1) {
+    const cells = allRows[index]!;
     const symbol = normalizeSymbol(cells[symbolIdx] ?? "");
-    const units = parseFiniteNumber((cells[unitsIdx] ?? "").replace(/,/g, ""));
-    const price = parseFiniteNumber((cells[priceIdx] ?? "").replace(/,/g, ""));
+    const units = parseFiniteNumber(cells[unitsIdx] ?? "");
+    const price = parseFiniteNumber(cells[priceIdx] ?? "");
 
     if (
       symbol.length > 0 &&
@@ -908,17 +1478,115 @@ function tryParseHoldingsFromCsv(content: string): TradeOrderRecord[] | null {
     }
   }
 
-  return trades.length > 0 ? trades : null;
+  return trades.length > 0
+    ? { trades, deposits: [], dividends: [], bonuses: [] }
+    : null;
+}
+
+function decodeBase64ToBytes(base64: string): Uint8Array {
+  const clean = base64.replace(/[^A-Za-z0-9+/=]/g, "");
+  const alphabet =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const lookup = new Int16Array(128).fill(-1);
+  for (let i = 0; i < alphabet.length; i += 1) {
+    lookup[alphabet.charCodeAt(i)] = i;
+  }
+
+  const padding = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0;
+  const byteLength = Math.max(0, Math.floor((clean.length * 3) / 4) - padding);
+  const bytes = new Uint8Array(byteLength);
+  let writeIdx = 0;
+
+  for (let i = 0; i < clean.length; i += 4) {
+    const c0 = lookup[clean.charCodeAt(i) ?? 0] ?? -1;
+    const c1 = lookup[clean.charCodeAt(i + 1) ?? 0] ?? -1;
+    const c2 = lookup[clean.charCodeAt(i + 2) ?? 0] ?? -1;
+    const c3 = lookup[clean.charCodeAt(i + 3) ?? 0] ?? -1;
+    if (c0 < 0 || c1 < 0) {
+      break;
+    }
+    const triple =
+      (c0 << 18) | (c1 << 12) | (Math.max(0, c2) << 6) | Math.max(0, c3);
+    if (writeIdx < byteLength) {
+      bytes[writeIdx++] = (triple >>> 16) & 0xff;
+    }
+    if (writeIdx < byteLength && c2 >= 0) {
+      bytes[writeIdx++] = (triple >>> 8) & 0xff;
+    }
+    if (writeIdx < byteLength && c3 >= 0) {
+      bytes[writeIdx++] = triple & 0xff;
+    }
+  }
+
+  return bytes.subarray(0, writeIdx);
+}
+
+async function readBackupFilePayload(
+  fileUri: string
+): Promise<{ bytes: Uint8Array | null; text: string }> {
+  let bytes: Uint8Array | null = null;
+  let text = "";
+
+  try {
+    const expoFile = new ExpoFile(fileUri);
+    bytes = await expoFile.bytes();
+  } catch {
+    bytes = null;
+  }
+
+  if (!bytes || bytes.length === 0) {
+    try {
+      const base64Content = await FileSystem.readAsStringAsync(fileUri, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      if (base64Content.length > 0) {
+        bytes = decodeBase64ToBytes(base64Content);
+      }
+    } catch {
+      // Fall through to UTF-8 text reading.
+    }
+  }
+
+  if (bytes && bytes.length > 0 && !isZipArchiveBytes(bytes)) {
+    text = decodeUtf8Bytes(bytes);
+  }
+
+  if (text.length === 0 && (!bytes || !isZipArchiveBytes(bytes))) {
+    try {
+      const expoFile = new ExpoFile(fileUri);
+      text = await expoFile.text();
+    } catch {
+      try {
+        text = await FileSystem.readAsStringAsync(fileUri, {
+          encoding: FileSystem.EncodingType.UTF8,
+        });
+      } catch {
+        // Handled below.
+      }
+    }
+  }
+
+  if ((!bytes || bytes.length === 0) && text.length === 0) {
+    throw new Error("Unable to read backup file.");
+  }
+
+  return { bytes, text };
 }
 
 export async function importPortfolioWorkbookBackupFromFile(
   fileUri: string
 ): Promise<WorkbookImportSummary> {
-  let workbookContent = "";
-  try {
-    workbookContent = await FileSystem.readAsStringAsync(fileUri);
-  } catch {
-    throw new Error("Unable to read backup file.");
+  const { bytes, text: workbookContent } = await readBackupFilePayload(fileUri);
+
+  if (bytes && isZipArchiveBytes(bytes)) {
+    const xlsxTables = parseXlsxArchiveTables(bytes);
+    const extracted = extractBackupRecordsFromTables(xlsxTables);
+    if (extracted && hasAnyBackupData(extracted)) {
+      return applyParsedBackupData(extracted);
+    }
+    throw new Error(
+      "No valid portfolio records were found in the selected XLSX file."
+    );
   }
 
   const normalizedContent = workbookContent.toLowerCase();
@@ -930,26 +1598,24 @@ export async function importPortfolioWorkbookBackupFromFile(
     return importWorkbookContent(workbookContent);
   }
 
-  const csvTrades = tryParseHoldingsFromCsv(workbookContent);
-  if (csvTrades) {
-    await Promise.all([
-      replaceSavedTradeOrders(csvTrades),
-      replaceSavedDepositRecords([]),
-      replaceSavedDividendRecords([]),
-      replaceSavedBonusShareRecords([]),
-    ]);
-    emitPortfolioReset({
-      createdAt: new Date().toISOString(),
-    });
-    return {
-      trades: csvTrades.length,
-      deposits: 0,
-      dividends: 0,
-      bonuses: 0,
-    };
+  if (
+    normalizedContent.includes("<table") ||
+    normalizedContent.includes("<worksheet") ||
+    normalizedContent.includes("<ss:worksheet")
+  ) {
+    const htmlTables = parseAllTablesFromHtmlOrXml(workbookContent);
+    const extracted = extractBackupRecordsFromTables(htmlTables);
+    if (extracted && hasAnyBackupData(extracted)) {
+      return applyParsedBackupData(extracted);
+    }
+  }
+
+  const csvParsed = tryParseBackupFromCsv(workbookContent);
+  if (csvParsed && hasAnyBackupData(csvParsed)) {
+    return applyParsedBackupData(csvParsed);
   }
 
   throw new Error(
-    "Unsupported backup format. Please select an XLS or CSV backup exported from this app."
+    "Unsupported backup format. Please select an XLS, XLSX, or CSV backup exported from this app."
   );
 }

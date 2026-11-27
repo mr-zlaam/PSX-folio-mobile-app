@@ -23,7 +23,10 @@ export type StockChartSeries = {
 type IntradayRow = [number, number, number];
 type EodRow = [number, number, number, number];
 
+const CHART_CACHE_VERSION = 2;
+
 type CacheSnapshot<T> = {
+  cacheVersion?: number;
   updatedAt: string;
   rows: T[];
 };
@@ -121,6 +124,9 @@ async function readRowsFromCache<T>(
   try {
     const rawSnapshot = await FileSystem.readAsStringAsync(cacheFileUri);
     const parsedSnapshot = JSON.parse(rawSnapshot) as Partial<CacheSnapshot<T>>;
+    if (parsedSnapshot.cacheVersion !== CHART_CACHE_VERSION) {
+      return null;
+    }
     const rows = normalizeRows(parsedSnapshot.rows);
     return rows.length >= 6 ? rows : null;
   } catch {
@@ -137,6 +143,7 @@ async function writeRowsToCache<T>(
   }
 
   const snapshot: CacheSnapshot<T> = {
+    cacheVersion: CHART_CACHE_VERSION,
     updatedAt: new Date().toISOString(),
     rows,
   };

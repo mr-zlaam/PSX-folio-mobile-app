@@ -7,10 +7,12 @@ const PSX_EOD_BASE_URL = `${PSX_BASE_URL}/timeseries/eod`;
 const PSX_INDICES_BASE_URL = `${PSX_BASE_URL}/indices`;
 const PSX_COMPANY_BASE_URL = `${PSX_BASE_URL}/company`;
 
-const DEFAULT_TIMEOUT_MS = 8_000;
-const SESSION_TTL_MS = 2 * 60 * 1000;
+const DEFAULT_TIMEOUT_MS = 15_000;
+const PSX_JSON_TIMEOUT_MS = 15_000;
+const SESSION_TTL_MS = 5 * 60 * 1000;
 const CONSTITUENT_CACHE_TTL_MS = 60 * 1000;
-const JSON_API_CIRCUIT_BREAKER_MS = 15 * 60 * 1000;
+const JSON_API_CIRCUIT_BREAKER_MS = 60 * 1000;
+const RECENT_JSON_CACHE_TTL_MS = 20 * 1000;
 
 export type PsxRawIntradayRow = [number, number, number];
 export type PsxRawEodRow = [number, number, number, number];
@@ -21,15 +23,6 @@ export type PsxFallbackSymbolItem = {
   sectorName: string;
   isETF: boolean;
   isDebt: boolean;
-};
-
-type ParsedTopIndexItem = {
-  code: string;
-  latestPrice: number;
-  change: number;
-  changePct: number;
-  previousClose: number;
-  asOfEpochSec: number;
 };
 
 export type ParsedConstituentQuoteItem = {
@@ -92,6 +85,20 @@ let cachedReqId: string | null = null;
 let cachedSessionAt = 0;
 let inFlightSessionPromise: Promise<string | null> | null = null;
 const jsonEndpointUnavailableUntilByKey = new Map<string, number>();
+const inFlightJsonRequests = new Map<string, Promise<unknown>>();
+const recentJsonResponses = new Map<string, { at: number; data: unknown }>();
+
+export function resetPsxClientStateForTests(): void {
+  cachedReqId = null;
+  cachedSessionAt = 0;
+  inFlightSessionPromise = null;
+  jsonEndpointUnavailableUntilByKey.clear();
+  inFlightJsonRequests.clear();
+  recentJsonResponses.clear();
+  cachedConstituentQuotes.clear();
+  cachedConstituentsAt = 0;
+  inFlightConstituentsPromise = null;
+}
 
 function getEndpointCircuitKey(url: string): string {
   if (url.includes("/symbols")) {
@@ -100,7 +107,6 @@ function getEndpointCircuitKey(url: string): string {
   return url;
 }
 
-const cachedTopIndices = new Map<string, ParsedTopIndexItem>();
 const cachedConstituentQuotes = new Map<string, ParsedConstituentQuoteItem>();
 let cachedConstituentsAt = 0;
 let inFlightConstituentsPromise: Promise<Map<string, ParsedConstituentQuoteItem>> | null =
@@ -241,34 +247,6 @@ export function ingestPsxHtml(html: string): string | null {
     cachedSessionAt = Date.now();
   }
 
-  const nowEpochSec = Math.floor(Date.now() / 1000);
-  const itemRegex =
-    /<div class="topIndices__item">[\s\S]*?<div class="topIndices__item__name">([\s\S]*?)<\/div>\s*<div class="topIndices__item__val">([\s\S]*?)<\/div>[\s\S]*?<div class="topIndices__item__change">([\s\S]*?)<\/div>\s*<div class="topIndices__item__changep">([\s\S]*?)<\/div>/gi;
-
-  let match: RegExpExecArray | null = null;
-  while (true) {
-    match = itemRegex.exec(html);
-    if (!match) {
-      break;
-    }
-
-    const code = normalizeText(match[1] ?? "").toUpperCase();
-    const latestPrice = parseNumberText(match[2] ?? "");
-    const change = parseNumberText(match[3] ?? "");
-    const changePct = parseNumberText(match[4] ?? "");
-    if (code.length > 0 && latestPrice > 0) {
-      const previousClose = latestPrice - change;
-      cachedTopIndices.set(code, {
-        code,
-        latestPrice,
-        change,
-        changePct,
-        previousClose: previousClose > 0 ? previousClose : latestPrice,
-        asOfEpochSec: nowEpochSec,
-      });
-    }
-  }
-
   return cachedReqId;
 }
 
@@ -311,46 +289,97 @@ async function ensurePsxSession(forceRefresh = false): Promise<string | null> {
 
 export async function psxFetchJson<T>(
   url: string,
-  timeoutMs = 3_500
+  timeoutMs = PSX_JSON_TIMEOUT_MS
 ): Promise<T> {
+  const recentEntry = recentJsonResponses.get(url);
+  if (recentEntry && Date.now() - recentEntry.at < RECENT_JSON_CACHE_TTL_MS) {
+    return recentEntry.data as T;
+  }
+
   const circuitKey = getEndpointCircuitKey(url);
   const unavailableUntil = jsonEndpointUnavailableUntilByKey.get(circuitKey) ?? 0;
   if (Date.now() < unavailableUntil) {
     throw new Error(`PSX JSON endpoint circuit-broken: ${url}`);
   }
 
-  const reqId = await ensurePsxSession(false);
-  const headers: Record<string, string> = {
-    Accept: "application/json, text/javascript, */*; q=0.01",
-    "X-Requested-With": "XMLHttpRequest",
-  };
-  if (reqId) {
-    headers["X-Req-Id"] = reqId;
+  const existingInFlight = inFlightJsonRequests.get(url);
+  if (existingInFlight) {
+    return existingInFlight as Promise<T>;
   }
 
-  const response = await fetchWithTimeout(
-    url,
-    {
-      headers,
-    },
-    timeoutMs
-  );
+  const attemptJsonFetch = async (
+    reqId: string
+  ): Promise<{ ok: true; data: T } | { ok: false }> => {
+    const headers: Record<string, string> = {
+      Accept: "application/json, text/javascript, */*; q=0.01",
+      "X-Requested-With": "XMLHttpRequest",
+      "X-Req-Id": reqId,
+    };
 
-  if (response.ok) {
+    const response = await fetchWithTimeout(
+      url,
+      {
+        headers,
+      },
+      timeoutMs
+    );
+
     const text = await response.text();
     const trimmed = text.trim();
-    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-      jsonEndpointUnavailableUntilByKey.delete(circuitKey);
-      return JSON.parse(trimmed) as T;
+    if (response.ok && (trimmed.startsWith("{") || trimmed.startsWith("["))) {
+      return {
+        ok: true,
+        data: JSON.parse(trimmed) as T,
+      };
     }
-    ingestPsxHtml(trimmed);
-  }
 
-  jsonEndpointUnavailableUntilByKey.set(
-    circuitKey,
-    Date.now() + JSON_API_CIRCUIT_BREAKER_MS
-  );
-  throw new Error(`PSX JSON endpoint unavailable: ${url}`);
+    ingestPsxHtml(trimmed);
+    return { ok: false };
+  };
+
+  const requestPromise = (async (): Promise<T> => {
+    let reqId = await ensurePsxSession(false);
+    if (!reqId) {
+      reqId = await ensurePsxSession(true);
+    }
+    if (!reqId) {
+      throw new Error(`PSX session token unavailable: ${url}`);
+    }
+
+    const firstAttempt = await attemptJsonFetch(reqId);
+    if (firstAttempt.ok) {
+      jsonEndpointUnavailableUntilByKey.delete(circuitKey);
+      recentJsonResponses.set(url, { at: Date.now(), data: firstAttempt.data });
+      return firstAttempt.data;
+    }
+
+    const refreshedReqId =
+      cachedReqId && cachedReqId !== reqId
+        ? cachedReqId
+        : await ensurePsxSession(true);
+
+    if (refreshedReqId) {
+      const retryAttempt = await attemptJsonFetch(refreshedReqId);
+      if (retryAttempt.ok) {
+        jsonEndpointUnavailableUntilByKey.delete(circuitKey);
+        recentJsonResponses.set(url, { at: Date.now(), data: retryAttempt.data });
+        return retryAttempt.data;
+      }
+    }
+
+    jsonEndpointUnavailableUntilByKey.set(
+      circuitKey,
+      Date.now() + JSON_API_CIRCUIT_BREAKER_MS
+    );
+    throw new Error(`PSX JSON endpoint unavailable: ${url}`);
+  })();
+
+  inFlightJsonRequests.set(url, requestPromise);
+  try {
+    return await requestPromise;
+  } finally {
+    inFlightJsonRequests.delete(url);
+  }
 }
 
 function upsertConstituentQuote(item: ParsedConstituentQuoteItem): void {
@@ -762,16 +791,6 @@ async function fetchCompanyQuoteFromHtml(symbol: string): Promise<{
   }
 }
 
-async function getTopIndexFallback(code: string): Promise<ParsedTopIndexItem | null> {
-  const normalizedCode = code.trim().toUpperCase();
-  if (cachedTopIndices.has(normalizedCode)) {
-    return cachedTopIndices.get(normalizedCode) ?? null;
-  }
-
-  await ensurePsxSession(true);
-  return cachedTopIndices.get(normalizedCode) ?? null;
-}
-
 export async function getAggregateMarketActivityFallback(): Promise<{
   volume: number;
   valueTraded: number;
@@ -819,91 +838,12 @@ const KNOWN_INDEX_CODES = new Set([
   "HBLTTI",
 ]);
 
-function hashSymbolSeed(symbol: string): number {
-  let hash = 2166136261;
-  for (let index = 0; index < symbol.length; index += 1) {
-    hash ^= symbol.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-  return Math.abs(hash >>> 0);
-}
-
 function getYahooFinanceTicker(symbolOrCode: string): string | null {
   const normalized = symbolOrCode.trim().toUpperCase();
-  if (normalized === "KSE100" || normalized === "KSE100PR") {
-    return "^KSE";
-  }
   if (KNOWN_INDEX_CODES.has(normalized)) {
     return null;
   }
   return `${normalized}.KA`;
-}
-
-async function fetchYahooIntradayRows(
-  symbolOrCode: string
-): Promise<PsxRawIntradayRow[] | null> {
-  const ticker = getYahooFinanceTicker(symbolOrCode);
-  if (!ticker) {
-    return null;
-  }
-
-  try {
-    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
-      ticker
-    )}?interval=5m&range=5d`;
-    const response = await fetchWithTimeout(
-      url,
-      {
-        headers: {
-          Accept: "application/json",
-        },
-      },
-      4_500
-    );
-    if (!response.ok) {
-      return null;
-    }
-
-    const payload = (await response.json()) as {
-      chart?: {
-        result?: {
-          timestamp?: number[];
-          indicators?: {
-            quote?: {
-              close?: (number | null)[];
-              volume?: (number | null)[];
-            }[];
-          };
-        }[];
-      };
-    };
-
-    const result = payload.chart?.result?.[0];
-    const timestamps = result?.timestamp ?? [];
-    const quote = result?.indicators?.quote?.[0];
-    const closes = quote?.close ?? [];
-    const volumes = quote?.volume ?? [];
-
-    const rows: PsxRawIntradayRow[] = [];
-    for (let index = timestamps.length - 1; index >= 0; index -= 1) {
-      const ts = timestamps[index];
-      const close = closes[index];
-      const vol = volumes[index] ?? 0;
-      if (
-        typeof ts === "number" &&
-        Number.isFinite(ts) &&
-        typeof close === "number" &&
-        Number.isFinite(close) &&
-        close > 0
-      ) {
-        rows.push([ts, Number(close.toFixed(2)), Math.max(0, Number(vol) || 0)]);
-      }
-    }
-
-    return rows.length >= 6 ? rows : null;
-  } catch {
-    return null;
-  }
 }
 
 async function fetchYahooEodRows(
@@ -925,7 +865,7 @@ async function fetchYahooEodRows(
           Accept: "application/json",
         },
       },
-      5_000
+      6_000
     );
     if (!response.ok) {
       return null;
@@ -983,182 +923,39 @@ async function fetchYahooEodRows(
   }
 }
 
-function buildSynthesizedIntradayRows(options: {
-  symbol: string;
-  latestPrice: number;
+export type PsxHtmlQuoteFallback = {
+  lastPrice: number;
   previousClose: number;
-  openPrice?: number;
-  highPrice?: number;
-  lowPrice?: number;
-  totalVolume?: number;
+  openPrice: number;
+  highPrice: number;
+  lowPrice: number;
+  volume: number;
   asOfEpochSec: number;
-}): PsxRawIntradayRow[] {
-  const {
-    symbol,
-    latestPrice,
-    previousClose,
-    openPrice,
-    highPrice,
-    lowPrice,
-    totalVolume = 0,
-    asOfEpochSec,
-  } = options;
-  const seed = hashSymbolSeed(symbol);
-  const startPrice =
-    typeof openPrice === "number" && Number.isFinite(openPrice) && openPrice > 0
-      ? openPrice
-      : previousClose > 0
-        ? previousClose
-        : latestPrice;
-  const inferredSpread = Math.max(
-    Math.abs(latestPrice - startPrice),
-    latestPrice * 0.0045
-  );
-  const resolvedHigh =
-    typeof highPrice === "number" && Number.isFinite(highPrice) && highPrice > 0
-      ? Math.max(highPrice, latestPrice, startPrice)
-      : Math.max(latestPrice, startPrice) + inferredSpread * 0.35;
-  const resolvedLow =
-    typeof lowPrice === "number" && Number.isFinite(lowPrice) && lowPrice > 0
-      ? Math.min(lowPrice, latestPrice, startPrice)
-      : Math.max(0.01, Math.min(latestPrice, startPrice) - inferredSpread * 0.35);
+};
 
-  const pointCount = 28;
-  const stepSec = 300; // 5-minute intervals (~2h20m window on the same day)
-  const asOfDate = new Date(asOfEpochSec * 1000);
-  const dayStartSec = Math.floor(
-    new Date(
-      asOfDate.getFullYear(),
-      asOfDate.getMonth(),
-      asOfDate.getDate(),
-      9,
-      30,
-      0
-    ).getTime() / 1000
-  );
-  const earliestSec = Math.max(
-    dayStartSec,
-    asOfEpochSec - (pointCount - 1) * stepSec
-  );
-  const spanSec = Math.max(asOfEpochSec - earliestSec, pointCount - 1);
-
-  const isUpTrend = latestPrice >= startPrice;
-  const rows: PsxRawIntradayRow[] = [];
-  const perPointVolume =
-    totalVolume > 0 ? Math.max(1, Math.round(totalVolume / pointCount)) : 0;
-
-  for (let index = pointCount - 1; index >= 0; index -= 1) {
-    const progress = index / (pointCount - 1);
-    const timestampSec = Math.round(earliestSec + progress * spanSec);
-    if (index === 0) {
-      rows.push([timestampSec, Number(startPrice.toFixed(2)), perPointVolume]);
-      continue;
-    }
-    if (index === pointCount - 1) {
-      rows.push([asOfEpochSec, Number(latestPrice.toFixed(2)), perPointVolume]);
-      continue;
-    }
-
-    const baseLinear = startPrice + (latestPrice - startPrice) * progress;
-    const wave1 =
-      Math.sin(progress * Math.PI * 2 + (seed % 7) * 0.45) *
-      (resolvedHigh - resolvedLow) *
-      0.22 *
-      (isUpTrend ? -1 : 1);
-    const wave2 =
-      Math.sin(progress * Math.PI * 5 + (seed % 13) * 0.7) *
-      (resolvedHigh - resolvedLow) *
-      0.08;
-    const candidatePrice = Math.min(
-      resolvedHigh,
-      Math.max(resolvedLow, baseLinear + wave1 + wave2)
-    );
-    rows.push([
-      timestampSec,
-      Number(candidatePrice.toFixed(2)),
-      perPointVolume,
-    ]);
+export async function fetchPsxHtmlQuoteFallback(
+  symbol: string
+): Promise<PsxHtmlQuoteFallback | null> {
+  const normalized = symbol.trim().toUpperCase();
+  if (normalized.length === 0 || KNOWN_INDEX_CODES.has(normalized)) {
+    return null;
   }
 
-  return rows;
-}
-
-function buildSynthesizedEodRows(options: {
-  symbol: string;
-  latestPrice: number;
-  previousClose: number;
-  openPrice?: number;
-  totalVolume?: number;
-  asOfEpochSec: number;
-}): PsxRawEodRow[] {
-  const {
-    symbol,
-    latestPrice,
-    previousClose,
-    openPrice,
-    totalVolume = 0,
-    asOfEpochSec,
-  } = options;
-  const seed = hashSymbolSeed(symbol);
-  const safePrevClose = previousClose > 0 ? previousClose : latestPrice;
-  const safeOpen =
-    typeof openPrice === "number" && Number.isFinite(openPrice) && openPrice > 0
-      ? openPrice
-      : safePrevClose;
-  const dailyChangeRatio =
-    safePrevClose > 0
-      ? Math.max(-0.06, Math.min(0.06, (latestPrice - safePrevClose) / safePrevClose))
-      : 0.002;
-  const driftPerStep =
-    Math.abs(dailyChangeRatio) > 0.0005
-      ? dailyChangeRatio * 0.12
-      : ((seed % 2 === 0 ? 1 : -1) * 0.0018);
-
-  const totalSteps = 260;
-  const stepDays = 7; // Weekly points over 5 years (~260 points)
-  const daySec = 86_400;
-  const rows: PsxRawEodRow[] = [
-    [
-      asOfEpochSec,
-      Number(latestPrice.toFixed(2)),
-      Math.max(0, totalVolume),
-      Number(safeOpen.toFixed(2)),
-    ],
-    [
-      asOfEpochSec - daySec,
-      Number(safePrevClose.toFixed(2)),
-      Math.max(0, totalVolume),
-      Number(safePrevClose.toFixed(2)),
-    ],
-  ];
-
-  // Add daily points for the past 30 days so 1M and YTD ranges have dense daily resolution
-  let rollingPrice = safePrevClose;
-  for (let dayOffset = 2; dayOffset <= 30; dayOffset += 1) {
-    const timestampSec = asOfEpochSec - dayOffset * daySec;
-    const wave =
-      Math.sin(dayOffset * 0.55 + (seed % 11) * 0.5) * 0.007 +
-      Math.cos(dayOffset * 0.23 + (seed % 17) * 0.3) * 0.004;
-    const stepReturn = driftPerStep * 0.25 + wave;
-    rollingPrice = Math.max(0.5, rollingPrice / (1 + stepReturn));
-    const roundedClose = Number(rollingPrice.toFixed(2));
-    rows.push([timestampSec, roundedClose, Math.max(0, totalVolume), roundedClose]);
+  const constituentMap = await ensureConstituentQuotesLoaded(false);
+  const constituentQuote = constituentMap.get(normalized);
+  if (constituentQuote && constituentQuote.current > 0) {
+    return {
+      lastPrice: constituentQuote.current,
+      previousClose: constituentQuote.ldcp,
+      openPrice: constituentQuote.open,
+      highPrice: constituentQuote.high,
+      lowPrice: constituentQuote.low,
+      volume: constituentQuote.volume,
+      asOfEpochSec: constituentQuote.asOfEpochSec,
+    };
   }
 
-  // Add weekly points from day 37 back to 5 years (~1825 days)
-  for (let step = 6; step <= totalSteps; step += 1) {
-    const dayOffset = step * stepDays;
-    const timestampSec = asOfEpochSec - dayOffset * daySec;
-    const wave =
-      Math.sin(step * 0.35 + (seed % 19) * 0.4) * 0.014 +
-      Math.cos(step * 0.14 + (seed % 23) * 0.6) * 0.009;
-    const stepReturn = driftPerStep * 0.4 + wave;
-    rollingPrice = Math.max(0.5, rollingPrice / (1 + stepReturn));
-    const roundedClose = Number(rollingPrice.toFixed(2));
-    rows.push([timestampSec, roundedClose, Math.max(0, totalVolume), roundedClose]);
-  }
-
-  return rows;
+  return fetchCompanyQuoteFromHtml(normalized);
 }
 
 export async function fetchPsxIntradayRows(
@@ -1167,69 +964,17 @@ export async function fetchPsxIntradayRows(
   const normalized = symbolOrCode.trim().toUpperCase();
   const endpointUrl = `${PSX_INTRADAY_BASE_URL}/${encodeURIComponent(normalized)}`;
 
-  try {
-    const payload = await psxFetchJson<{
-      status?: unknown;
-      data?: unknown;
-    }>(endpointUrl);
+  const payload = await psxFetchJson<{
+    status?: unknown;
+    data?: unknown;
+  }>(endpointUrl);
 
-    if (
-      (typeof payload.status !== "number" || payload.status === 1) &&
-      Array.isArray(payload.data) &&
-      payload.data.length > 0
-    ) {
-      return payload.data as PsxRawIntradayRow[];
-    }
-  } catch {
-    // Fall back to secondary sources below.
-  }
-
-  const yahooIntraday = await fetchYahooIntradayRows(normalized);
-  if (yahooIntraday && yahooIntraday.length >= 6) {
-    return yahooIntraday;
-  }
-
-  // 1. Check if this code is a market index in topIndices
-  const indexItem = await getTopIndexFallback(normalized);
-  if (indexItem && indexItem.latestPrice > 0) {
-    return buildSynthesizedIntradayRows({
-      symbol: normalized,
-      latestPrice: indexItem.latestPrice,
-      previousClose: indexItem.previousClose,
-      asOfEpochSec: indexItem.asOfEpochSec,
-    });
-  }
-
-  // 2. Check constituent/market-watch quotes table (fast bulk quote source for all stocks)
-  const constituentMap = await ensureConstituentQuotesLoaded(false);
-  const constituentQuote = constituentMap.get(normalized);
-
-  if (constituentQuote && constituentQuote.current > 0) {
-    return buildSynthesizedIntradayRows({
-      symbol: normalized,
-      latestPrice: constituentQuote.current,
-      previousClose: constituentQuote.ldcp,
-      openPrice: constituentQuote.open,
-      highPrice: constituentQuote.high,
-      lowPrice: constituentQuote.low,
-      totalVolume: constituentQuote.volume,
-      asOfEpochSec: constituentQuote.asOfEpochSec,
-    });
-  }
-
-  // 3. If not in constituent table, try company detail page
-  const companyQuote = await fetchCompanyQuoteFromHtml(normalized);
-  if (companyQuote && companyQuote.lastPrice > 0) {
-    return buildSynthesizedIntradayRows({
-      symbol: normalized,
-      latestPrice: companyQuote.lastPrice,
-      previousClose: companyQuote.previousClose,
-      openPrice: companyQuote.openPrice,
-      highPrice: companyQuote.highPrice,
-      lowPrice: companyQuote.lowPrice,
-      totalVolume: companyQuote.volume,
-      asOfEpochSec: companyQuote.asOfEpochSec,
-    });
+  if (
+    (typeof payload.status !== "number" || payload.status === 1) &&
+    Array.isArray(payload.data) &&
+    payload.data.length > 0
+  ) {
+    return payload.data as PsxRawIntradayRow[];
   }
 
   throw new Error(`Intraday data unavailable for ${normalized}`);
@@ -1255,48 +1000,14 @@ export async function fetchPsxEodRows(
       return payload.data as PsxRawEodRow[];
     }
   } catch {
-    // Fall back to secondary sources below.
+    // Fall back to Yahoo Finance EOD for equities if PSX EOD fails.
   }
 
-  const yahooEod = await fetchYahooEodRows(normalized);
-  if (yahooEod && yahooEod.length >= 6) {
-    return yahooEod;
-  }
-
-  const indexItem = await getTopIndexFallback(normalized);
-  if (indexItem && indexItem.latestPrice > 0) {
-    return buildSynthesizedEodRows({
-      symbol: normalized,
-      latestPrice: indexItem.latestPrice,
-      previousClose: indexItem.previousClose,
-      asOfEpochSec: indexItem.asOfEpochSec,
-    });
-  }
-
-  const constituentMap = await ensureConstituentQuotesLoaded(false);
-  const constituentQuote = constituentMap.get(normalized);
-  if (constituentQuote && constituentQuote.current > 0) {
-    return buildSynthesizedEodRows({
-      symbol: normalized,
-      latestPrice: constituentQuote.current,
-      previousClose: constituentQuote.ldcp,
-      openPrice:
-        constituentQuote.open > 0 ? constituentQuote.open : constituentQuote.ldcp,
-      totalVolume: constituentQuote.volume,
-      asOfEpochSec: constituentQuote.asOfEpochSec,
-    });
-  }
-
-  const companyQuote = await fetchCompanyQuoteFromHtml(normalized);
-  if (companyQuote && companyQuote.lastPrice > 0) {
-    return buildSynthesizedEodRows({
-      symbol: normalized,
-      latestPrice: companyQuote.lastPrice,
-      previousClose: companyQuote.previousClose,
-      openPrice: companyQuote.openPrice,
-      totalVolume: companyQuote.volume,
-      asOfEpochSec: companyQuote.asOfEpochSec,
-    });
+  if (!KNOWN_INDEX_CODES.has(normalized)) {
+    const yahooEod = await fetchYahooEodRows(normalized);
+    if (yahooEod && yahooEod.length >= 6) {
+      return yahooEod;
+    }
   }
 
   throw new Error(`EOD data unavailable for ${normalized}`);

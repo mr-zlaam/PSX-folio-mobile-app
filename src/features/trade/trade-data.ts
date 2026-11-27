@@ -4,6 +4,7 @@ import { shouldFetchLiveFromDelayedFeed } from "@/src/features/market/market-sta
 import { getMemoryCache, setMemoryCache } from "@/src/lib/memory-cache";
 import {
   fetchPsxEodRows,
+  fetchPsxHtmlQuoteFallback,
   fetchPsxIntradayRows,
   fetchPsxSymbolsPayload,
 } from "@/src/lib/psx-client";
@@ -548,6 +549,40 @@ export async function getCachedSymbolQuote(symbol: string): Promise<SymbolQuote 
   return quote;
 }
 
+function deriveQuoteFromHtmlFallback(
+  symbol: string,
+  fallback: {
+    lastPrice: number;
+    previousClose: number;
+    highPrice: number;
+    lowPrice: number;
+    volume: number;
+    asOfEpochSec: number;
+  }
+): SymbolQuote {
+  const previousPrice =
+    fallback.previousClose > 0 ? fallback.previousClose : fallback.lastPrice;
+  const change = fallback.lastPrice - previousPrice;
+  const changePct = previousPrice === 0 ? 0 : (change / previousPrice) * 100;
+
+  return {
+    symbol: symbol.trim().toUpperCase(),
+    lastPrice: fallback.lastPrice,
+    previousClose: previousPrice,
+    highPrice: Math.max(fallback.highPrice, fallback.lastPrice),
+    lowPrice:
+      fallback.lowPrice > 0
+        ? Math.min(fallback.lowPrice, fallback.lastPrice)
+        : fallback.lastPrice,
+    change,
+    changePct,
+    lastVolume: fallback.volume,
+    totalVolume: fallback.volume,
+    asOf: new Date(fallback.asOfEpochSec * 1000).toISOString(),
+    source: "live",
+  };
+}
+
 export async function getLatestSymbolQuote(
   symbol: string,
   options?: {
@@ -605,6 +640,20 @@ export async function getLatestSymbolQuote(
     await writeIntradayRowsToCache(normalizedSymbol, liveRows);
     return liveQuote;
   } catch {
+    try {
+      const htmlFallback = await fetchPsxHtmlQuoteFallback(normalizedSymbol);
+      if (htmlFallback && htmlFallback.lastPrice > 0) {
+        const htmlQuote = deriveQuoteFromHtmlFallback(
+          normalizedSymbol,
+          htmlFallback
+        );
+        setMemoryCache("trade-data", memoryKey, htmlQuote);
+        return htmlQuote;
+      }
+    } catch {
+      // Fall through to cached quote fallback.
+    }
+
     if (cachedQuote) {
       return cachedQuote;
     }
@@ -619,25 +668,33 @@ export async function getStrictLiveSymbolQuote(symbol: string): Promise<SymbolQu
     return getSymbolQuoteFallback(symbol);
   }
 
-  const liveRows = await fetchIntradayRowsFromApi(normalizedSymbol);
-  let previousClose = getPreviousCloseFromIntradayRows(liveRows);
-  if (previousClose === null) {
-    const liveEodRows = await fetchEodRowsFromApi(normalizedSymbol).catch(
-      () => [] as EodRow[]
+  try {
+    const liveRows = await fetchIntradayRowsFromApi(normalizedSymbol);
+    let previousClose = getPreviousCloseFromIntradayRows(liveRows);
+    if (previousClose === null) {
+      const liveEodRows = await fetchEodRowsFromApi(normalizedSymbol).catch(
+        () => [] as EodRow[]
+      );
+      previousClose = getPreviousCloseFromEodRows(liveEodRows, liveRows[0][0]);
+    }
+
+    const liveQuote = deriveQuoteFromRows(
+      normalizedSymbol,
+      liveRows,
+      "live",
+      previousClose
     );
-    previousClose = getPreviousCloseFromEodRows(liveEodRows, liveRows[0][0]);
-  }
+    if (!liveQuote) {
+      throw new Error(`Unable to derive live quote for ${normalizedSymbol}`);
+    }
 
-  const liveQuote = deriveQuoteFromRows(
-    normalizedSymbol,
-    liveRows,
-    "live",
-    previousClose
-  );
-  if (!liveQuote) {
-    throw new Error(`Unable to derive live quote for ${normalizedSymbol}`);
+    await writeIntradayRowsToCache(normalizedSymbol, liveRows);
+    return liveQuote;
+  } catch (error) {
+    const htmlFallback = await fetchPsxHtmlQuoteFallback(normalizedSymbol);
+    if (htmlFallback && htmlFallback.lastPrice > 0) {
+      return deriveQuoteFromHtmlFallback(normalizedSymbol, htmlFallback);
+    }
+    throw error;
   }
-
-  await writeIntradayRowsToCache(normalizedSymbol, liveRows);
-  return liveQuote;
 }

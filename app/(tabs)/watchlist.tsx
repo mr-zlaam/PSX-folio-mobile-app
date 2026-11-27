@@ -33,16 +33,23 @@ import {
   BottomSheetTextInput,
   BottomSheetView,
 } from "@/components/ui/app-bottom-sheet-modal";
+import {
+  WATCHLIST_ROW_GAP,
+  WatchlistSortableRow,
+} from "@/src/features/watchlist/watchlist-sortable-row";
+import {
+  computeDragBounds,
+  computeTargetIndex,
+  reorderArray,
+} from "@/src/features/watchlist/watchlist-reorder-math";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
+import * as Haptics from "expo-haptics";
 import { useFocusEffect } from "expo-router";
 
 import React from "react";
 import {
-  Animated,
   AppState,
   Modal,
-  PanResponder,
-  PanResponderInstance,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -52,6 +59,13 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
+import Animated, {
+  scrollTo,
+  useAnimatedRef,
+  useAnimatedScrollHandler,
+  useFrameCallback,
+  useSharedValue,
+} from "react-native-reanimated";
 import { useColorScheme } from "nativewind";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -356,25 +370,22 @@ export default function WatchlistTabScreen() {
   const [allSymbols, setAllSymbols] = React.useState<PsxSymbol[]>([]);
   const [watchlistItems, setWatchlistItems] = React.useState<WatchlistItem[]>([]);
   const [rows, setRows] = React.useState<WatchlistRow[]>([]);
-  const [activeDragState, setActiveDragState] = React.useState<{
-    symbol: string;
-    startIndex: number;
-    targetIndex: number;
-  } | null>(null);
-  const activeDragSymbol = activeDragState?.symbol ?? null;
-  const dragTranslateY = React.useRef(new Animated.Value(0)).current;
   const rowsRef = React.useRef<WatchlistRow[]>([]);
   rowsRef.current = rows;
-  const canReorderRowsRef = React.useRef(false);
-  const dragSessionRef = React.useRef<{
-    symbol: string | null;
-    startIndex: number;
-    targetIndex: number;
-  }>({
-    symbol: null,
-    startIndex: -1,
-    targetIndex: -1,
-  });
+
+  const scrollRef = useAnimatedRef<Animated.ScrollView>();
+  const activeIndex = useSharedValue(-1);
+  const targetIndex = useSharedValue(-1);
+  const dragTranslationY = useSharedValue(0);
+  const dragStartScrollY = useSharedValue(0);
+  const scrollOffsetY = useSharedValue(0);
+  const scrollViewTopY = useSharedValue(0);
+  const viewportHeight = useSharedValue(0);
+  const contentHeight = useSharedValue(0);
+  const autoScrollVelocity = useSharedValue(0);
+  const rowHeights = useSharedValue<number[]>([]);
+  const rowHeightsBySymbolRef = React.useRef<Map<string, number>>(new Map());
+
   const [deleteCandidateSymbol, setDeleteCandidateSymbol] = React.useState<string | null>(
     null
   );
@@ -797,311 +808,265 @@ export default function WatchlistTabScreen() {
     [deleteCandidateSymbol, rows]
   );
 
-  const measuredRowHeightRef = React.useRef(184);
-  canReorderRowsRef.current = canReorderRows;
+  const displayedRowsRef = React.useRef<WatchlistRow[]>([]);
+  displayedRowsRef.current = displayedRows;
 
-  const startRowDrag = React.useCallback(
+  const syncRowHeightsSharedValue = React.useCallback(() => {
+    rowHeights.value = displayedRowsRef.current.map(
+      (row) => rowHeightsBySymbolRef.current.get(row.symbol) ?? 184
+    );
+  }, [rowHeights]);
+
+  const rowOrderKey = React.useMemo(
+    () => displayedRows.map((row) => row.symbol).join("|"),
+    [displayedRows]
+  );
+
+  React.useLayoutEffect(() => {
+    syncRowHeightsSharedValue();
+    if (activeIndex.value >= 0) {
+      activeIndex.value = -1;
+      targetIndex.value = -1;
+      dragTranslationY.value = 0;
+      autoScrollVelocity.value = 0;
+    }
+  }, [
+    activeIndex,
+    autoScrollVelocity,
+    dragTranslationY,
+    rowOrderKey,
+    syncRowHeightsSharedValue,
+    targetIndex,
+  ]);
+
+  const handleMeasureRowHeight = React.useCallback(
+    (symbol: string, height: number) => {
+      const previous = rowHeightsBySymbolRef.current.get(symbol);
+      if (previous !== undefined && Math.abs(previous - height) < 1) {
+        return;
+      }
+      rowHeightsBySymbolRef.current.set(symbol, height);
+      syncRowHeightsSharedValue();
+    },
+    [syncRowHeightsSharedValue]
+  );
+
+  const triggerDragStartHaptic = React.useCallback(() => {
+    try {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    } catch {
+      // Ignore haptic failures on unsupported devices.
+    }
+  }, []);
+
+  const triggerTargetChangeHaptic = React.useCallback(() => {
+    try {
+      void Haptics.selectionAsync();
+    } catch {
+      // Ignore haptic failures on unsupported devices.
+    }
+  }, []);
+
+  const handleCommitReorder = React.useCallback(
+    (fromIndex: number, toIndex: number) => {
+      const currentList = rowsRef.current;
+      const nextRows = reorderArray(currentList, fromIndex, toIndex);
+      const didChange =
+        nextRows.length === currentList.length &&
+        nextRows.some((row, idx) => row.symbol !== currentList[idx]?.symbol);
+
+      if (!didChange) {
+        activeIndex.value = -1;
+        targetIndex.value = -1;
+        dragTranslationY.value = 0;
+        autoScrollVelocity.value = 0;
+        return;
+      }
+
+      rowsRef.current = nextRows;
+      void persistReorderedRows(nextRows);
+    },
+    [
+      activeIndex,
+      autoScrollVelocity,
+      dragTranslationY,
+      persistReorderedRows,
+      targetIndex,
+    ]
+  );
+
+  const handleRowPress = React.useCallback(
     (symbol: string) => {
-      if (!canReorderRowsRef.current) {
-        return;
-      }
-      const startIndex = rowsRef.current.findIndex((row) => row.symbol === symbol);
-      if (startIndex < 0) {
-        return;
-      }
-      dragSessionRef.current = {
-        symbol,
-        startIndex,
-        targetIndex: startIndex,
-      };
-      dragTranslateY.setValue(0);
-      setActiveDragState({
-        symbol,
-        startIndex,
-        targetIndex: startIndex,
+      router.push({
+        pathname: "/stock-detail",
+        params: {
+          symbol,
+          origin: "watchlist",
+        },
       });
     },
-    [dragTranslateY]
+    [router]
   );
 
-  const moveRowDrag = React.useCallback(
-    (dy: number) => {
-      const session = dragSessionRef.current;
-      if (!session.symbol || session.startIndex < 0) {
-        return;
-      }
+  const handleRowLongPress = React.useCallback((symbol: string) => {
+    setDeleteCandidateSymbol(symbol);
+  }, []);
 
-      const currentList = rowsRef.current;
-      if (currentList.length <= 1) {
-        return;
-      }
-
-      const rowStride = Math.max(140, measuredRowHeightRef.current + 12);
-      const minDy = -session.startIndex * rowStride;
-      const maxDy = (currentList.length - 1 - session.startIndex) * rowStride;
-      const clampedDy = Math.max(minDy, Math.min(maxDy, dy));
-
-      dragTranslateY.setValue(clampedDy);
-
-      const rawTargetIndex = Math.round(session.startIndex + clampedDy / rowStride);
-      const nextTargetIndex = Math.max(
-        0,
-        Math.min(currentList.length - 1, rawTargetIndex)
-      );
-
-      if (nextTargetIndex !== session.targetIndex) {
-        session.targetIndex = nextTargetIndex;
-        setActiveDragState({
-          symbol: session.symbol,
-          startIndex: session.startIndex,
-          targetIndex: nextTargetIndex,
-        });
-      }
+  const scrollHandler = useAnimatedScrollHandler({
+    onScroll: (event) => {
+      scrollOffsetY.value = event.contentOffset.y;
     },
-    [dragTranslateY]
-  );
+  });
 
-  const endRowDrag = React.useCallback(() => {
-    const session = dragSessionRef.current;
-    if (!session.symbol) {
+  useFrameCallback(() => {
+    "worklet";
+    const active = activeIndex.value;
+    const velocity = autoScrollVelocity.value;
+    if (active < 0 || velocity === 0) {
       return;
     }
 
-    const { startIndex, targetIndex } = session;
-    dragSessionRef.current = {
-      symbol: null,
-      startIndex: -1,
-      targetIndex: -1,
-    };
-    dragTranslateY.stopAnimation();
-    dragTranslateY.setValue(0);
-    setActiveDragState(null);
-
-    const currentList = rowsRef.current;
-    if (
-      startIndex >= 0 &&
-      targetIndex >= 0 &&
-      startIndex !== targetIndex &&
-      startIndex < currentList.length &&
-      targetIndex < currentList.length
-    ) {
-      const nextRows = [...currentList];
-      const [moved] = nextRows.splice(startIndex, 1);
-      if (moved) {
-        nextRows.splice(targetIndex, 0, moved);
-        rowsRef.current = nextRows;
-        void persistReorderedRows(nextRows);
-      }
+    const maxScroll = Math.max(0, contentHeight.value - viewportHeight.value);
+    const nextScroll = Math.max(0, Math.min(maxScroll, scrollOffsetY.value + velocity));
+    if (nextScroll === scrollOffsetY.value) {
+      return;
     }
-  }, [dragTranslateY, persistReorderedRows]);
 
-  const dragHandlersRef = React.useRef({
-    startRowDrag,
-    moveRowDrag,
-    endRowDrag,
+    scrollTo(scrollRef, 0, nextScroll, false);
+    scrollOffsetY.value = nextScroll;
+
+    const heights = rowHeights.value;
+    const rawDelta =
+      dragTranslationY.value + (nextScroll - dragStartScrollY.value);
+    const bounds = computeDragBounds(active, heights, WATCHLIST_ROW_GAP);
+    const clampedDelta = Math.max(bounds.minY, Math.min(bounds.maxY, rawDelta));
+    const nextTarget = computeTargetIndex(
+      active,
+      clampedDelta,
+      heights,
+      WATCHLIST_ROW_GAP
+    );
+    if (nextTarget !== targetIndex.value) {
+      targetIndex.value = nextTarget;
+      // Note: skip JS haptic inside frame callback or keep it only in pan onUpdate
+    }
   });
-  dragHandlersRef.current = {
-    startRowDrag,
-    moveRowDrag,
-    endRowDrag,
-  };
-
-  const rowPanRespondersRef = React.useRef<Map<string, PanResponderInstance>>(
-    new Map()
-  );
-
-  const getOrCreateRowPanResponder = React.useCallback((symbol: string) => {
-    const existing = rowPanRespondersRef.current.get(symbol);
-    if (existing) {
-      return existing;
-    }
-
-    const responder = PanResponder.create({
-      onStartShouldSetPanResponder: () => canReorderRowsRef.current,
-      onStartShouldSetPanResponderCapture: () => canReorderRowsRef.current,
-      onMoveShouldSetPanResponder: () => canReorderRowsRef.current,
-      onMoveShouldSetPanResponderCapture: () => canReorderRowsRef.current,
-      onPanResponderTerminationRequest: () => false,
-      onShouldBlockNativeResponder: () => true,
-      onPanResponderGrant: () => {
-        dragHandlersRef.current.startRowDrag(symbol);
-      },
-      onPanResponderMove: (_evt, gestureState) => {
-        dragHandlersRef.current.moveRowDrag(gestureState.dy);
-      },
-      onPanResponderRelease: () => {
-        dragHandlersRef.current.endRowDrag();
-      },
-      onPanResponderTerminate: () => {
-        dragHandlersRef.current.endRowDrag();
-      },
-    });
-
-    rowPanRespondersRef.current.set(symbol, responder);
-    return responder;
-  }, []);
 
   const renderWatchlistRow = React.useCallback(
-    (item: WatchlistRow, index: number) => {
-      const isActive = activeDragSymbol === item.symbol;
-      const dragHandlePanResponder = getOrCreateRowPanResponder(item.symbol);
-      const rowStride = Math.max(140, measuredRowHeightRef.current + 12);
-
-      let passiveShiftY = 0;
-      if (activeDragState && !isActive) {
-        const { startIndex, targetIndex } = activeDragState;
-        if (startIndex < targetIndex && index > startIndex && index <= targetIndex) {
-          passiveShiftY = -rowStride;
-        } else if (
-          startIndex > targetIndex &&
-          index < startIndex &&
-          index >= targetIndex
-        ) {
-          passiveShiftY = rowStride;
-        }
-      }
-
-      return (
-        <Animated.View
-          key={item.symbol}
-          onLayout={(event) => {
-            const h = event.nativeEvent.layout.height;
-            if (Number.isFinite(h) && h > 80) {
-              measuredRowHeightRef.current = h;
-            }
-          }}
-          style={{
-            zIndex: isActive ? 100 : 1,
-            elevation: isActive ? 14 : 0,
-            transform: [
-              { translateY: isActive ? dragTranslateY : passiveShiftY },
-              { scale: isActive ? 1.015 : 1 },
-            ],
-          }}
-        >
-          <TouchableOpacity
-            activeOpacity={0.95}
-            disabled={activeDragSymbol !== null}
-            style={{ elevation: isActive ? 14 : 0 }}
-            onPress={() => {
-              router.push({
-                pathname: "/stock-detail",
-                params: {
-                  symbol: item.symbol,
-                  origin: "watchlist",
-                },
-              });
-            }}
-            onLongPress={() => {
-              setDeleteCandidateSymbol(item.symbol);
-            }}
-            delayLongPress={260}
-            className={[
-              "rounded-2xl bg-brand-white/95 px-3 py-3 shadow-md shadow-app-highlight/30 dark:shadow-none dark:border dark:border-app-highlightDark/25 dark:bg-brand-white/10",
-              isActive
-                ? "border-2 border-app-highlight dark:border-app-highlightDark"
-                : "",
-            ]
-              .filter(Boolean)
-              .join(" ")}
-          >
-            <View className="flex-row items-start justify-between gap-2">
-              <View className="flex-1 pr-2">
-                <View className="flex-row items-center gap-2">
-                  <Text className="text-xl font-extrabold text-app-text dark:text-app-textDark">
-                    {item.symbol}
-                  </Text>
-                  {isShariahCompliantSymbol(item.symbol) ? (
-                    <ShariahChip compact />
-                  ) : null}
-                </View>
-                <Text
-                  className="mt-1 text-xs font-semibold text-app-text dark:text-app-textDark"
-                  numberOfLines={2}
-                >
-                  {item.name}
-                </Text>
-                <Text
-                  className="mt-1 text-[10px] font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark"
-                  numberOfLines={1}
-                >
-                  {item.sectorName}
-                </Text>
-              </View>
-
-              <View className="items-end">
-                {canReorderRows ? (
-                  <View
-                    {...dragHandlePanResponder.panHandlers}
-                    hitSlop={{ top: 12, right: 12, bottom: 12, left: 12 }}
-                    className="rounded-lg bg-app-highlight/10 px-2.5 py-1.5 dark:bg-brand-white/12"
-                  >
-                    <MaterialCommunityIcons
-                      name="drag-vertical"
-                      size={18}
-                      color={
-                        isDarkMode
-                          ? APP_COLORS.brand.white
-                          : APP_COLORS.brand.purple
-                      }
-                    />
-                  </View>
-                ) : null}
-
-                <Text className="mt-2 text-2xl font-extrabold text-app-text dark:text-app-textDark">
-                  {formatPrice(item.quote.lastPrice)}
-                </Text>
-                <Text
-                  className={[
-                    "mt-1 text-sm font-extrabold",
-                    getChangeTextClassName(item.quote.change),
-                  ]
-                    .filter(Boolean)
-                    .join(" ")}
-                >
-                  {formatSignedPriceChange(item.quote.change)} (
-                  {formatSignedPercentage(item.quote.changePct)})
-                </Text>
-              </View>
+    (item: WatchlistRow, index: number) => (
+      <WatchlistSortableRow
+        key={item.symbol}
+        symbol={item.symbol}
+        index={index}
+        canReorder={canReorderRows}
+        isDarkMode={isDarkMode}
+        scrollRef={scrollRef}
+        activeIndex={activeIndex}
+        targetIndex={targetIndex}
+        dragTranslationY={dragTranslationY}
+        dragStartScrollY={dragStartScrollY}
+        scrollOffsetY={scrollOffsetY}
+        scrollViewTopY={scrollViewTopY}
+        viewportHeight={viewportHeight}
+        autoScrollVelocity={autoScrollVelocity}
+        rowHeights={rowHeights}
+        onMeasureHeight={handleMeasureRowHeight}
+        onDragStartHaptic={triggerDragStartHaptic}
+        onTargetChangeHaptic={triggerTargetChangeHaptic}
+        onCommitReorder={handleCommitReorder}
+        onPress={handleRowPress}
+        onLongPress={handleRowLongPress}
+      >
+        <View className="flex-row items-start justify-between gap-2">
+          <View className="flex-1 pr-2">
+            <View className="flex-row items-center gap-2">
+              <Text className="text-xl font-extrabold text-app-text dark:text-app-textDark">
+                {item.symbol}
+              </Text>
+              {isShariahCompliantSymbol(item.symbol) ? (
+                <ShariahChip compact />
+              ) : null}
             </View>
-
-            <View className="mt-3 flex-row flex-wrap gap-y-2">
-              <View className="w-1/2 pr-2">
-                <Metric label="High" value={formatPrice(item.quote.highPrice)} />
-              </View>
-              <View className="w-1/2 pl-2">
-                <Metric label="Low" value={formatPrice(item.quote.lowPrice)} />
-              </View>
-              <View className="w-1/2 pr-2">
-                <Metric
-                  label="Volume"
-                  value={formatCompactVolume(item.quote.lastVolume)}
-                />
-              </View>
-              <View className="w-1/2 pl-2">
-                <Metric
-                  label="LDCP"
-                  value={formatPrice(item.quote.previousClose)}
-                />
-              </View>
-            </View>
-
-            <Text className="mt-2 text-[11px] font-semibold text-app-text dark:text-app-textDark">
-              Updated: {formatQuoteAsOf(item.quote)}
+            <Text
+              className="mt-1 text-xs font-semibold text-app-text dark:text-app-textDark"
+              numberOfLines={2}
+            >
+              {item.name}
             </Text>
-          </TouchableOpacity>
-        </Animated.View>
-      );
-    },
+            <Text
+              className="mt-1 text-[10px] font-semibold uppercase tracking-wide text-app-text dark:text-app-textDark"
+              numberOfLines={1}
+            >
+              {item.sectorName}
+            </Text>
+          </View>
+
+          <View className="items-end">
+            {canReorderRows ? <View className="h-8 w-10" /> : null}
+
+            <Text className="mt-2 text-2xl font-extrabold text-app-text dark:text-app-textDark">
+              {formatPrice(item.quote.lastPrice)}
+            </Text>
+            <Text
+              className={[
+                "mt-1 text-sm font-extrabold",
+                getChangeTextClassName(item.quote.change),
+              ]
+                .filter(Boolean)
+                .join(" ")}
+            >
+              {formatSignedPriceChange(item.quote.change)} (
+              {formatSignedPercentage(item.quote.changePct)})
+            </Text>
+          </View>
+        </View>
+
+        <View className="mt-3 flex-row flex-wrap gap-y-2">
+          <View className="w-1/2 pr-2">
+            <Metric label="High" value={formatPrice(item.quote.highPrice)} />
+          </View>
+          <View className="w-1/2 pl-2">
+            <Metric label="Low" value={formatPrice(item.quote.lowPrice)} />
+          </View>
+          <View className="w-1/2 pr-2">
+            <Metric
+              label="Volume"
+              value={formatCompactVolume(item.quote.lastVolume)}
+            />
+          </View>
+          <View className="w-1/2 pl-2">
+            <Metric
+              label="LDCP"
+              value={formatPrice(item.quote.previousClose)}
+            />
+          </View>
+        </View>
+
+        <Text className="mt-2 text-[11px] font-semibold text-app-text dark:text-app-textDark">
+          Updated: {formatQuoteAsOf(item.quote)}
+        </Text>
+      </WatchlistSortableRow>
+    ),
     [
-      activeDragState,
-      activeDragSymbol,
+      activeIndex,
+      autoScrollVelocity,
       canReorderRows,
-      dragTranslateY,
-      getOrCreateRowPanResponder,
+      dragStartScrollY,
+      dragTranslationY,
+      handleCommitReorder,
+      handleMeasureRowHeight,
+      handleRowLongPress,
+      handleRowPress,
       isDarkMode,
       isShariahCompliantSymbol,
-      router,
+      rowHeights,
+      scrollOffsetY,
+      scrollRef,
+      scrollViewTopY,
+      targetIndex,
+      triggerDragStartHaptic,
+      triggerTargetChangeHaptic,
+      viewportHeight,
     ]
   );
 
@@ -1166,15 +1131,23 @@ export default function WatchlistTabScreen() {
           <WatchlistCardSkeleton />
         </View>
       ) : (
-        <ScrollView
+        <Animated.ScrollView
+          ref={scrollRef}
           key="watchlist-rows-list"
           className="flex-1"
-          scrollEnabled={activeDragSymbol === null}
+          onScroll={scrollHandler}
+          scrollEventThrottle={16}
+          onContentSizeChange={(_width, height) => {
+            contentHeight.value = height;
+          }}
+          onLayout={(event) => {
+            viewportHeight.value = event.nativeEvent.layout.height;
+          }}
           contentContainerStyle={{
             paddingHorizontal: 20,
             paddingTop: 14,
             paddingBottom: insets.bottom + 100,
-            gap: 12,
+            gap: WATCHLIST_ROW_GAP,
           }}
           showsVerticalScrollIndicator={false}
           refreshControl={
@@ -1224,11 +1197,11 @@ export default function WatchlistTabScreen() {
               </Text>
             </View>
           ) : (
-            <View style={{ gap: 12 }}>
+            <View style={{ gap: WATCHLIST_ROW_GAP }}>
               {displayedRows.map((item, index) => renderWatchlistRow(item, index))}
             </View>
           )}
-        </ScrollView>
+        </Animated.ScrollView>
       )}
 
       {watchlistItems.length > 0 ? (
