@@ -27,47 +27,41 @@ export function AppSkeletonBlock({
   className,
   style,
 }: AppSkeletonBlockProps) {
-  const shimmerProgress = useSharedValue(0);
+  const pulseProgress = useSharedValue(0);
 
   React.useEffect(() => {
-    shimmerProgress.value = 0;
-    shimmerProgress.value = withRepeat(
+    pulseProgress.value = 0;
+    pulseProgress.value = withRepeat(
       withTiming(1, {
         duration: 1100,
-        easing: Easing.linear,
+        easing: Easing.inOut(Easing.ease),
       }),
       -1,
-      false
+      true
     );
 
     return () => {
-      cancelAnimation(shimmerProgress);
+      cancelAnimation(pulseProgress);
     };
-  }, [shimmerProgress]);
+  }, [pulseProgress]);
 
-  const shimmerStyle = useAnimatedStyle(() => {
-    const translateX = -220 + shimmerProgress.value * 740;
-    return {
-      transform: [{ translateX }, { rotateZ: "14deg" }],
-    };
-  });
+  const pulseStyle = useAnimatedStyle(() => ({
+    opacity: 0.42 + pulseProgress.value * 0.58,
+  }));
 
   return (
     <View className={className} style={style}>
-      <View
-        className="overflow-hidden bg-app-highlight/12 dark:bg-brand-white/15"
-        style={{
-          width,
-          height,
-          borderRadius,
-        }}
-      >
-        <Animated.View
-          pointerEvents="none"
-          className="absolute bottom-0 top-0 w-36 bg-brand-white/75 opacity-75 dark:bg-brand-white/25 dark:opacity-60"
-          style={shimmerStyle}
-        />
-      </View>
+      <Animated.View
+        className="bg-app-highlight/20 dark:bg-brand-white/15"
+        style={[
+          {
+            width,
+            height,
+            borderRadius,
+          },
+          pulseStyle,
+        ]}
+      />
     </View>
   );
 }
@@ -181,7 +175,7 @@ export function AppChartSkeleton({
   return (
     <View
       className={[
-        "rounded-2xl bg-text-light/5 p-3 dark:bg-brand-white/5",
+        "rounded-2xl bg-app-highlight/5 p-3 dark:bg-brand-white/5",
         className ?? "",
       ]
         .filter(Boolean)
@@ -202,7 +196,7 @@ export function AppChartSkeleton({
                 strokeWidth={2.5}
                 strokeLinecap="round"
                 strokeLinejoin="round"
-                strokeOpacity={isDarkMode ? 0.24 : 0.2}
+                strokeOpacity={isDarkMode ? 0.26 : 0.28}
               />
             </Svg>
           </Animated.View>
@@ -220,7 +214,7 @@ export function AppListCardSkeleton({ className }: AppListCardSkeletonProps) {
   return (
     <View
       className={[
-        "rounded-2xl bg-brand-white/95 p-4 shadow-md shadow-app-highlight/30 dark:shadow-none dark:border dark:border-app-highlightDark/25 dark:bg-brand-white/10",
+        "rounded-2xl border border-app-highlight/10 bg-brand-white/95 p-4 shadow-md shadow-app-highlight/30 dark:shadow-none dark:border-app-highlightDark/25 dark:bg-brand-white/10",
         className ?? "",
       ]
         .filter(Boolean)
@@ -293,7 +287,7 @@ export function AppListScreenSkeleton({
   return (
     <View className={["gap-3", className ?? ""].filter(Boolean).join(" ")}>
       {includeSearchBar ? (
-        <View className="rounded-2xl bg-brand-white/90 p-4 dark:bg-brand-white/10">
+        <View className="rounded-2xl border border-app-highlight/10 bg-brand-white/90 p-4 dark:border-app-highlightDark/25 dark:bg-brand-white/10">
           <AppSkeletonBlock width="46%" height={16} borderRadius={8} />
           <AppSkeletonBlock
             className="mt-3"
@@ -318,7 +312,7 @@ type AppDetailScreenSkeletonProps = {
 export function AppDetailScreenSkeleton({ className }: AppDetailScreenSkeletonProps) {
   return (
     <View className={["gap-4", className ?? ""].filter(Boolean).join(" ")}>
-      <View className="rounded-3xl bg-brand-white/95 p-4 shadow-md shadow-app-highlight/30 dark:shadow-none dark:border dark:border-app-highlightDark/25 dark:bg-brand-white/10">
+      <View className="rounded-3xl border border-app-highlight/10 bg-brand-white/95 p-4 shadow-md shadow-app-highlight/30 dark:shadow-none dark:border-app-highlightDark/25 dark:bg-brand-white/10">
         <AppSkeletonBlock width="26%" height={12} borderRadius={7} />
         <AppSkeletonBlock
           className="mt-2"
@@ -340,7 +334,7 @@ export function AppDetailScreenSkeleton({ className }: AppDetailScreenSkeletonPr
         />
       </View>
 
-      <View className="rounded-3xl bg-brand-white/95 p-4 shadow-md shadow-app-highlight/30 dark:shadow-none dark:border dark:border-app-highlightDark/25 dark:bg-brand-white/10">
+      <View className="rounded-3xl border border-app-highlight/10 bg-brand-white/95 p-4 shadow-md shadow-app-highlight/30 dark:shadow-none dark:border-app-highlightDark/25 dark:bg-brand-white/10">
         <AppChartSkeleton height={210} />
       </View>
 
