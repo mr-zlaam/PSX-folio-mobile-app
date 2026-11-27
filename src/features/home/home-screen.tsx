@@ -62,9 +62,9 @@ import { calculateBrokerFeeAmount } from "@/src/lib/broker-fee";
 import { useGuardedRouter } from "@/src/lib/navigation";
 import { isInternetReachable } from "@/src/lib/network";
 import { useBackgroundSyncIndicator } from "@/src/lib/use-background-sync-indicator";
+import { useDeferredFocusEffect } from "@/src/lib/use-deferred-focus-effect";
 import { APP_COLORS } from "@/src/theme/colors";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { useFocusEffect } from "expo-router";
 
 import { useColorScheme } from "nativewind";
 import React from "react";
@@ -696,10 +696,11 @@ export default function HomeScreen() {
     return unsubscribe;
   }, [refreshHomeSnapshot]);
 
-  useFocusEffect(
+  useDeferredFocusEffect(
     React.useCallback(() => {
       void refreshHomeSnapshot(true);
     }, [refreshHomeSnapshot]),
+    { delayMs: 350, minIntervalMs: 15_000 }
   );
 
   React.useEffect(() => {

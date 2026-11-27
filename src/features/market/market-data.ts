@@ -1140,18 +1140,13 @@ export async function getLatestMarketIndexDetail(
   }
 
   try {
-    const [intradayRows, eodRows, constituentsSnapshot, fallbackActivity] =
-      await Promise.all([
-        fetchTimeseriesRowsFromApi(definition.code, "int").catch(() => []),
-        fetchEodRowsFromApi(definition.code).catch(() => []),
-        getLatestMarketIndexConstituents(definition.code, options).catch(
-          () => null
-        ),
-        getAggregateMarketActivityFallback().catch(() => ({
-          volume: 0,
-          valueTraded: 0,
-        })),
-      ]);
+    const [intradayRows, eodRows, constituentsSnapshot] = await Promise.all([
+      fetchTimeseriesRowsFromApi(definition.code, "int").catch(() => []),
+      fetchEodRowsFromApi(definition.code).catch(() => []),
+      getLatestMarketIndexConstituents(definition.code, options).catch(
+        () => null
+      ),
+    ]);
     const normalizedEodRows = eodRows;
     const eodAsTimeseries = mapEodRowsToTimeseriesRows(normalizedEodRows);
     const primaryRows =
@@ -1175,10 +1170,19 @@ export async function getLatestMarketIndexDetail(
       "live",
       previousCloseFromEod
     );
+    const constituentsItems = constituentsSnapshot?.items ?? [];
+    const constituentActivity = computeConstituentActivity(constituentsItems);
+    const fallbackActivity =
+      constituentActivity.volume === 0 && rawSnapshot.volume === 0
+        ? await getAggregateMarketActivityFallback().catch(() => ({
+            volume: 0,
+            valueTraded: 0,
+          }))
+        : undefined;
     const detail = buildMarketIndexDetail(
       rawSnapshot,
       normalizedEodRows,
-      constituentsSnapshot?.items ?? [],
+      constituentsItems,
       fallbackActivity
     );
     await upsertCachedSnapshot(detail.snapshot);

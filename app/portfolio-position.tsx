@@ -328,7 +328,7 @@ export default function PortfolioPositionScreen() {
   }, [chartRange, refreshChart, refreshPosition]);
 
   React.useEffect(() => {
-    void refreshPosition(true, true);
+    void refreshPosition(true, false);
   }, [refreshPosition]);
 
   React.useEffect(() => {

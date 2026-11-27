@@ -44,6 +44,7 @@ type WatchlistSortableRowProps = {
   onMeasureHeight: (symbol: string, height: number) => void;
   onDragStartHaptic: () => void;
   onTargetChangeHaptic: () => void;
+  onDragActiveChange: (isActive: boolean) => void;
   onCommitReorder: (fromIndex: number, toIndex: number) => void;
   onPress: (symbol: string) => void;
   onLongPress: (symbol: string) => void;
@@ -70,6 +71,7 @@ function WatchlistSortableRowBase({
   onMeasureHeight,
   onDragStartHaptic,
   onTargetChangeHaptic,
+  onDragActiveChange,
   onCommitReorder,
   onPress,
   onLongPress,
@@ -94,6 +96,7 @@ function WatchlistSortableRowBase({
       dragStartScrollY.value = scrollOffsetY.value;
       dragTranslationY.value = 0;
       autoScrollVelocity.value = 0;
+      scheduleOnRN(onDragActiveChange, true);
       scheduleOnRN(onDragStartHaptic);
     },
     onUpdate: (event) => {
@@ -152,6 +155,7 @@ function WatchlistSortableRowBase({
       }
 
       autoScrollVelocity.value = 0;
+      scheduleOnRN(onDragActiveChange, false);
       const from = activeIndex.value;
       const to = targetIndex.value;
 

@@ -36,6 +36,11 @@ type MemoryCacheEntry<T> = {
 const intradayRowsMemoryCache = new Map<string, MemoryCacheEntry<IntradayRow>>();
 const eodRowsMemoryCache = new Map<string, MemoryCacheEntry<EodRow>>();
 
+export function resetStockChartMemoryCacheForTests(): void {
+  intradayRowsMemoryCache.clear();
+  eodRowsMemoryCache.clear();
+}
+
 function getValidMemoryEntry<T>(
   cache: Map<string, MemoryCacheEntry<T>>,
   normalizedSymbol: string
@@ -284,9 +289,7 @@ async function shouldUseCachedChartSeries(options: {
   try {
     const cachedMarketStatus = await getCachedDpsMarketStatus();
     if (cachedMarketStatus.uiStatus !== "OPEN") {
-      // Outside market session, treat chart cache as stale and allow
-      // periodic revalidation from source (pull-to-refresh still force-live).
-      return false;
+      return hasUsableCache && asOf !== null;
     }
 
     return !shouldFetchLiveFromDelayedFeed({

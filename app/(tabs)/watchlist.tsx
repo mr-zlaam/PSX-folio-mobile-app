@@ -44,7 +44,7 @@ import {
 } from "@/src/features/watchlist/watchlist-reorder-math";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
-import { useFocusEffect } from "expo-router";
+import { useDeferredFocusEffect } from "@/src/lib/use-deferred-focus-effect";
 
 import React from "react";
 import {
@@ -673,10 +673,11 @@ export default function WatchlistTabScreen() {
     };
   }, [hydrateWatchlist]);
 
-  useFocusEffect(
+  useDeferredFocusEffect(
     React.useCallback(() => {
       void hydrateWatchlist(true);
-    }, [hydrateWatchlist])
+    }, [hydrateWatchlist]),
+    { delayMs: 350, minIntervalMs: 15_000 }
   );
 
   React.useEffect(() => {
@@ -918,7 +919,7 @@ export default function WatchlistTabScreen() {
     },
   });
 
-  useFrameCallback(() => {
+  const autoScrollFrameCallback = useFrameCallback(() => {
     "worklet";
     const active = activeIndex.value;
     const velocity = autoScrollVelocity.value;
@@ -948,9 +949,22 @@ export default function WatchlistTabScreen() {
     );
     if (nextTarget !== targetIndex.value) {
       targetIndex.value = nextTarget;
-      // Note: skip JS haptic inside frame callback or keep it only in pan onUpdate
     }
-  });
+  }, false);
+
+  const handleDragActiveChange = React.useCallback(
+    (isActive: boolean) => {
+      autoScrollFrameCallback.setActive(isActive);
+    },
+    [autoScrollFrameCallback]
+  );
+
+  React.useEffect(
+    () => () => {
+      autoScrollFrameCallback.setActive(false);
+    },
+    [autoScrollFrameCallback]
+  );
 
   const renderWatchlistRow = React.useCallback(
     (item: WatchlistRow, index: number) => (
@@ -973,6 +987,7 @@ export default function WatchlistTabScreen() {
         onMeasureHeight={handleMeasureRowHeight}
         onDragStartHaptic={triggerDragStartHaptic}
         onTargetChangeHaptic={triggerTargetChangeHaptic}
+        onDragActiveChange={handleDragActiveChange}
         onCommitReorder={handleCommitReorder}
         onPress={handleRowPress}
         onLongPress={handleRowLongPress}
@@ -1054,6 +1069,7 @@ export default function WatchlistTabScreen() {
       dragStartScrollY,
       dragTranslationY,
       handleCommitReorder,
+      handleDragActiveChange,
       handleMeasureRowHeight,
       handleRowLongPress,
       handleRowPress,

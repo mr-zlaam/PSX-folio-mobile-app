@@ -40,8 +40,8 @@ import {
   BottomSheetView,
 } from "@/components/ui/app-bottom-sheet-modal";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { useFocusEffect } from "expo-router";
 import { useGuardedRouter } from "@/src/lib/navigation";
+import { useDeferredFocusEffect } from "@/src/lib/use-deferred-focus-effect";
 import { useColorScheme } from "nativewind";
 import React from "react";
 import {
@@ -704,10 +704,11 @@ export default function AnalyticsScreen() {
     return unsubscribe;
   }, [refreshAnalytics]);
 
-  useFocusEffect(
+  useDeferredFocusEffect(
     React.useCallback(() => {
       void refreshAnalytics();
-    }, [refreshAnalytics])
+    }, [refreshAnalytics]),
+    { delayMs: 350, minIntervalMs: 15_000 }
   );
 
   const handlePullToRefresh = React.useCallback(async () => {

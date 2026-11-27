@@ -1108,7 +1108,7 @@ export default function StockDetailScreen() {
 
   React.useEffect(() => {
     void hydrateSymbolMeta();
-    void refreshQuote(true, true);
+    void refreshQuote(true, false);
   }, [hydrateSymbolMeta, refreshQuote]);
 
   React.useEffect(() => {
@@ -1117,7 +1117,7 @@ export default function StockDetailScreen() {
   }, [chartRange, refreshChart]);
 
   React.useEffect(() => {
-    void refreshYearChart(true);
+    void refreshYearChart(false);
   }, [refreshYearChart]);
 
   React.useEffect(() => {
@@ -1133,7 +1133,13 @@ export default function StockDetailScreen() {
       return;
     }
 
-    void refreshCompanyDetail(true);
+    const timerId = setTimeout(() => {
+      void refreshCompanyDetail(true);
+    }, 300);
+
+    return () => {
+      clearTimeout(timerId);
+    };
   }, [normalizedSymbol, refreshCompanyDetail, shouldLoadCompanyDetail]);
 
   React.useEffect(() => {

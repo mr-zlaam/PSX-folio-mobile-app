@@ -1,5 +1,6 @@
 const PSX_BASE_URL = "https://dps.psx.com.pk";
 const PSX_HOME_URL = `${PSX_BASE_URL}/`;
+const PSX_SECTOR_SUMMARY_URL = `${PSX_BASE_URL}/sector-summary`;
 const PSX_MARKET_WATCH_URL = `${PSX_BASE_URL}/market-watch`;
 const PSX_SYMBOLS_URL = `${PSX_BASE_URL}/symbols`;
 const PSX_INTRADAY_BASE_URL = `${PSX_BASE_URL}/timeseries/int`;
@@ -16,7 +17,8 @@ export const PSX_BROWSER_HEADERS: Readonly<Record<string, string>> = {
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const PSX_JSON_TIMEOUT_MS = 15_000;
-const SESSION_TTL_MS = 5 * 60 * 1000;
+const SESSION_TTL_MS = 30 * 60 * 1000;
+const PSX_SESSION_STORAGE_KEY = "psx-req-id-session-v1";
 const CONSTITUENT_CACHE_TTL_MS = 60 * 1000;
 const JSON_API_CIRCUIT_BREAKER_MS = 60 * 1000;
 const RECENT_JSON_CACHE_TTL_MS = 20 * 1000;
@@ -90,14 +92,67 @@ const PSX_SECTOR_CODE_MAP: Record<string, string> = {
 
 let cachedReqId: string | null = null;
 let cachedSessionAt = 0;
+let hasHydratedPersistedSession = false;
 let inFlightSessionPromise: Promise<string | null> | null = null;
 const jsonEndpointUnavailableUntilByKey = new Map<string, number>();
 const inFlightJsonRequests = new Map<string, Promise<unknown>>();
 const recentJsonResponses = new Map<string, { at: number; data: unknown }>();
 
+async function readPersistedReqId(): Promise<{
+  reqId: string;
+  sessionAt: number;
+} | null> {
+  try {
+    const mod = await import("@react-native-async-storage/async-storage");
+    const storage = mod.default;
+    if (!storage || typeof storage.getItem !== "function") {
+      return null;
+    }
+    const raw = await storage.getItem(PSX_SESSION_STORAGE_KEY);
+    if (!raw) {
+      return null;
+    }
+    const parsed = JSON.parse(raw) as Partial<{
+      reqId: unknown;
+      sessionAt: unknown;
+    }>;
+    if (
+      typeof parsed.reqId === "string" &&
+      parsed.reqId.trim().length > 0 &&
+      typeof parsed.sessionAt === "number" &&
+      Number.isFinite(parsed.sessionAt)
+    ) {
+      return {
+        reqId: parsed.reqId.trim(),
+        sessionAt: parsed.sessionAt,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function persistReqId(reqId: string, sessionAt: number): Promise<void> {
+  try {
+    const mod = await import("@react-native-async-storage/async-storage");
+    const storage = mod.default;
+    if (!storage || typeof storage.setItem !== "function") {
+      return;
+    }
+    await storage.setItem(
+      PSX_SESSION_STORAGE_KEY,
+      JSON.stringify({ reqId, sessionAt })
+    );
+  } catch {
+    // Ignore persistence failures (e.g. non-RN test environments).
+  }
+}
+
 export function resetPsxClientStateForTests(): void {
   cachedReqId = null;
   cachedSessionAt = 0;
+  hasHydratedPersistedSession = false;
   inFlightSessionPromise = null;
   jsonEndpointUnavailableUntilByKey.clear();
   inFlightJsonRequests.clear();
@@ -250,11 +305,41 @@ export function ingestPsxHtml(html: string): string | null {
     html.match(/window\.__ps\s*=\s*\{[^}]*"_k"\s*:\s*"([^"]+)"/) ??
     html.match(/"_k"\s*:\s*"([^"]+)"/);
   if (tokenMatch?.[1]) {
-    cachedReqId = tokenMatch[1].trim();
-    cachedSessionAt = Date.now();
+    const nextToken = tokenMatch[1].trim();
+    const now = Date.now();
+    const tokenChanged = nextToken !== cachedReqId;
+    cachedReqId = nextToken;
+    cachedSessionAt = now;
+    hasHydratedPersistedSession = true;
+    if (tokenChanged && nextToken.length > 0) {
+      void persistReqId(nextToken, now);
+    }
   }
 
   return cachedReqId;
+}
+
+async function fetchSessionTokenFromPage(url: string): Promise<string | null> {
+  try {
+    const response = await fetchWithTimeout(url, {
+      headers: {
+        ...PSX_BROWSER_HEADERS,
+        Accept: "text/html",
+      },
+    });
+    if (!response.ok) {
+      return null;
+    }
+
+    const html = await response.text();
+    const previousToken = cachedReqId;
+    const token = ingestPsxHtml(html);
+    return token && (token !== previousToken || cachedSessionAt > 0)
+      ? token
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 async function ensurePsxSession(forceRefresh = false): Promise<string | null> {
@@ -267,32 +352,45 @@ async function ensurePsxSession(forceRefresh = false): Promise<string | null> {
     return cachedReqId;
   }
 
+  if (!forceRefresh && !hasHydratedPersistedSession) {
+    hasHydratedPersistedSession = true;
+    const persisted = await readPersistedReqId();
+    if (
+      persisted &&
+      Date.now() - persisted.sessionAt < SESSION_TTL_MS &&
+      !cachedReqId
+    ) {
+      cachedReqId = persisted.reqId;
+      cachedSessionAt = persisted.sessionAt;
+      return cachedReqId;
+    }
+  }
+
   if (inFlightSessionPromise) {
     return inFlightSessionPromise;
   }
 
   inFlightSessionPromise = (async () => {
     try {
-      const response = await fetchWithTimeout(PSX_HOME_URL, {
-        headers: {
-          ...PSX_BROWSER_HEADERS,
-          Accept: "text/html",
-        },
-      });
-      if (!response.ok) {
-        return cachedReqId;
+      const fromSectorSummary = await fetchSessionTokenFromPage(
+        PSX_SECTOR_SUMMARY_URL
+      );
+      if (fromSectorSummary) {
+        return fromSectorSummary;
       }
 
-      const html = await response.text();
-      return ingestPsxHtml(html);
-    } catch {
-      return cachedReqId;
+      const fromHome = await fetchSessionTokenFromPage(PSX_HOME_URL);
+      return fromHome ?? cachedReqId;
     } finally {
       inFlightSessionPromise = null;
     }
   })();
 
   return inFlightSessionPromise;
+}
+
+export async function warmPsxSession(): Promise<string | null> {
+  return ensurePsxSession(false);
 }
 
 export async function psxFetchJson<T>(

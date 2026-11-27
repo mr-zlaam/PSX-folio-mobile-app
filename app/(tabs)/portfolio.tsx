@@ -1,5 +1,6 @@
 import React from "react";
 import { useGuardedRouter } from "@/src/lib/navigation";
+import { useDeferredFocusEffect } from "@/src/lib/use-deferred-focus-effect";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import {
   AppState,
@@ -9,7 +10,6 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import { useFocusEffect } from "expo-router";
 
 import * as DocumentPicker from "expo-document-picker";
 import { File, Paths } from "expo-file-system";
@@ -630,10 +630,11 @@ export default function PortfolioTabScreen() {
     };
   }, [refreshPortfolio]);
 
-  useFocusEffect(
+  useDeferredFocusEffect(
     React.useCallback(() => {
       void refreshPortfolio(true);
-    }, [refreshPortfolio])
+    }, [refreshPortfolio]),
+    { delayMs: 350, minIntervalMs: 15_000 }
   );
 
   React.useEffect(() => {

@@ -16,10 +16,11 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
-import { useFocusEffect, useLocalSearchParams } from "expo-router";
+import { useLocalSearchParams } from "expo-router";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import ShariahChip from "@/components/ui/shariah-chip";
 import { useGuardedRouter } from "@/src/lib/navigation";
+import { useDeferredFocusEffect } from "@/src/lib/use-deferred-focus-effect";
 import {
   getCachedMarketIndexConstituents,
   getLatestMarketIndexConstituents,
@@ -929,10 +930,11 @@ export default function StocksTabScreen() {
     [enqueueQuoteLoads, loadIndexWeights, loadSymbols]
   );
 
-  useFocusEffect(
+  useDeferredFocusEffect(
     React.useCallback(() => {
       void refreshStocksLive();
-    }, [refreshStocksLive])
+    }, [refreshStocksLive]),
+    { delayMs: 350, minIntervalMs: 20_000 }
   );
 
   React.useEffect(() => {

@@ -444,7 +444,7 @@ export default function MarketIndexScreen() {
   React.useEffect(() => {
     void refreshIndexDetail({
       showLoader: true,
-      forceLive: true,
+      forceLive: false,
       preferCachedFirst: true,
     });
   }, [normalizedCode, refreshIndexDetail]);
